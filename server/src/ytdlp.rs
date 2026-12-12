@@ -90,6 +90,9 @@ impl YtDlp {
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             let line = err.lines().rev().find(|l| l.contains("ERROR")).or(err.lines().last()).unwrap_or("");
+            if err.contains("[PYI-") {
+                bail!("yt-dlp could not unpack itself into /tmp (single-file build); reinstall the server");
+            }
             bail!("yt-dlp: {}", line.trim());
         }
         serde_json::from_slice(&out.stdout).context("invalid yt-dlp JSON")
@@ -181,7 +184,8 @@ impl YtDlp {
         let format = if video {
             "bestvideo[height<=360][vcodec^=avc1]/bestvideo[height<=360]/best[height<=360]/worstvideo/worst"
         } else {
-            "bestaudio/best"
+            // livestreams have no audio-only formats: take a small muxed one instead of 1080p
+            "bestaudio/best[height<=480]/best"
         };
         let v = self.run_json(&["-f", format, "--no-playlist", "--", &url]).await?;
         let stream_url = v

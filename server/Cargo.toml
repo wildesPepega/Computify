@@ -1,6 +1,6 @@
 [package]
 name = "ccyt-server"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 description = "YouTube audio and thumbnail API for CC:Tweaked (ComputerCraft) speakers and monitors"
 

@@ -44,10 +44,41 @@ pub struct Config {
     pub ytdlp_autoupdate: bool,
 }
 
-fn in_path(bin: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
-        .unwrap_or(false)
+fn find_in_path(bin: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join(bin)).find(|p| p.is_file())
+}
+
+/// PyInstaller onefile builds (e.g. the single-file yt-dlp_linux) end with the archive cookie
+/// "MEI\x0c\x0b\x0a\x0b\x0e". They unpack ~100 MB into /tmp on every call; killed runs leave
+/// that behind, so a small /tmp tmpfs fills up and every later call fails.
+fn is_pyinstaller_onefile(p: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+    if len < 1_000_000 {
+        return false; // a pip-installed yt-dlp is a small Python script
+    }
+    if p.parent().is_some_and(|d| d.join("_internal").is_dir()) {
+        return false; // onedir build: has the cookie too, but runs from disk
+    }
+    let mut tail = vec![0u8; 8192.min(len as usize)];
+    if f.seek(SeekFrom::End(-(tail.len() as i64))).is_err() || f.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    tail.windows(8).any(|w| w == b"MEI\x0c\x0b\x0a\x0b\x0e")
+}
+
+/// yt-dlp on the PATH that is safe to use (not a PyInstaller onefile build)
+fn usable_ytdlp_in_path() -> bool {
+    match find_in_path("yt-dlp") {
+        Some(p) if is_pyinstaller_onefile(&p) => {
+            eprintln!("[yt-dlp] ignoring single-file build {} (unpacks into /tmp), using bin/yt-dlp-dir", p.display());
+            false
+        }
+        Some(_) => true,
+        None => false,
+    }
 }
 
 impl Config {
@@ -65,7 +96,7 @@ impl Config {
             cookies: env("CCYT_COOKIES"),
             // explicit dir, or bin/yt-dlp-dir when no yt-dlp is configured or on the PATH
             ytdlp_dir: env("CCYT_YTDLP_DIR").or_else(|| {
-                (env("CCYT_YTDLP").is_none() && !in_path("yt-dlp")).then(|| "bin/yt-dlp-dir".into())
+                (env("CCYT_YTDLP").is_none() && !usable_ytdlp_in_path()).then(|| "bin/yt-dlp-dir".into())
             }),
             // AUTO_UPDATE_YTDLP is the Pterodactyl egg variable
             ytdlp_autoupdate: matches!(

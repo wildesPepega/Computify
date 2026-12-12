@@ -379,7 +379,7 @@ local function streamTrack(track, start, gen)
             if S.gen ~= gen then return "abort" end
           end
         end
-        if not S.t0 then S.t0 = os.epoch("utc"); S.buffering = false; dirty() end
+        if not S.t0 then S.t0 = os.epoch("utc"); S.buffering = false; S.started = true; dirty() end
         S.pmax = S.pmax + #buf / RATE
       end
     end
@@ -407,8 +407,12 @@ local function audioLoop()
     local track = S.queue[S.idx]
     if S.playing and track and #speakers > 0 then
       local gen = S.gen
+      S.started = false
       local res, msg = streamTrack(track, S.startAt or 0, gen)
       S.buffering = false
+      -- a track that actually played proves the server works: one broken video must not
+      -- add up with others and stop the whole queue
+      if S.started then errors = 0 end
       if res == "abort" then
         stopSpeakers()
       elseif res == "eof" then
@@ -1095,18 +1099,19 @@ local function streamVideo(track, d, gen)
     id = track.id, start = string.format("%.2f", start), w = r.w, h = r.h, fps = fps,
     fixed = FIXED_PARAM, bg = "f",
   })
-  local ws = http.websocket(url)
-  if not ws then return "error" end
+  local ws, werr = http.websocket(url)
+  if not ws then return "error", werr end
   local function valid()
     return S.gen == gen and S.video and displayByName[d.name] == d and d.layout.art
       and d.layout.art.w == r.w and d.layout.art.h == r.h
   end
 
-  local ok, res = pcall(function()
+  local ok, res, emsg = pcall(function()
     local first = ws.receive(30)
     if not valid() then return "abort" end
     local meta = first and textutils.unserialiseJSON(first)
-    if type(meta) ~= "table" or meta.type ~= "meta" then return "error" end
+    if type(meta) ~= "table" then return "error", "no response from server" end
+    if meta.type ~= "meta" then return "error", meta.msg end
     local frames, nextK, eof = {}, 0, false
     for _ = 1, math.min(fps * 2, 20) do ws.send("n") end -- buffer ~2 s ahead
     local timer = os.startTimer(0)
@@ -1119,7 +1124,7 @@ local function streamVideo(track, d, gen)
           nextK = nextK + 1
         else
           local m = textutils.unserialiseJSON(ev[3]) or {}
-          if m.type == "eof" then eof = true elseif m.type == "error" then return "error" end
+          if m.type == "eof" then eof = true elseif m.type == "error" then return "error", m.msg end
         end
       elseif ev[1] == "websocket_closed" and ev[2] == url then
         eof = true
@@ -1141,8 +1146,8 @@ local function streamVideo(track, d, gen)
     end
   end)
   pcall(ws.close)
-  if not ok then return "error" end
-  return res
+  if not ok then return "error", tostring(res) end
+  return res, emsg
 end
 
 local function videoLoop()
@@ -1150,8 +1155,11 @@ local function videoLoop()
     local track = S.queue[S.idx]
     local d = videoTarget()
     if S.video and S.playing and track and d and not track.noVideo and #speakers > 0 then
-      local res = streamVideo(track, d, S.gen)
-      if res == "error" then track.noVideo = true end -- keep the cover for this track
+      local res, msg = streamVideo(track, d, S.gen)
+      if res == "error" then
+        track.noVideo = true -- keep the cover for this track, other tracks still try
+        if not S.status then setStatus("No video: " .. tostring(msg or "unavailable")) end
+      end
       if res ~= "abort" then
         repeat local e = os.pullEvent() until e == "ytp_ctl" or e == "ytp_art" or e == "ytp_video"
       end
