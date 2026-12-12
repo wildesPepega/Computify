@@ -1,0 +1,130 @@
+# cctyt – YouTube player for CC:Tweaked
+
+A YouTube player for ComputerCraft (CC:Tweaked). It plays audio through speakers and shows the cover, controls and queue on the computer and on any number of monitors.
+
+```
+server/       Rust API (axum + yt-dlp + ffmpeg)
+cc/           ytplayer.lua – client for the Advanced Computer
+pterodactyl/  egg (egg-ccyt-server.json) + install script
+```
+
+## Quality
+
+**Audio.** `speaker.playAudio` takes 48 kHz mono 8-bit audio and encodes it to DFPWM internally. That is why the server sends raw PCM instead of DFPWM. With DFPWM, the audio would be lossy-encoded twice. The ffmpeg chain on the server:
+
+- `highpass 25 Hz`: removes DC offset and sub-bass, which saves headroom for 8 bit and DFPWM.
+- `loudnorm` (EBU R128, −14 LUFS, true peak −1.5 dB): all tracks are equally loud and nothing clips.
+- `soxr` at precision 28: high-quality resampling to exactly 48 kHz and a downmix to mono. If libsoxr is missing, the server falls back to swr with a long filter automatically.
+- 8-bit quantisation with triangular dither.
+
+**Cover art.** A monitor can only show 16 colours at a time. Every text cell has 2×3 sub-pixels but only 2 colours. The server optimises the image for exactly these limits:
+
+- It trims letterbox bars and scales with Lanczos3 to the exact sub-pixel area.
+- The palette is computed with k-means++ in the OKLab colour space. 5 slots stay fixed for the UI, 11 are optimised per image.
+- For every cell it tests all 120 colour pairs and picks the best one.
+- Floyd-Steinberg dithering respects the 2-colours-per-cell rule.
+
+## Server
+
+### Pterodactyl
+
+1. In the panel, go to *Admin → Nests → Import Egg* and import `pterodactyl/egg-ccyt-server.json`.
+2. Create a server with the egg. The **Git repository** variable already points to this repository.
+3. The install script builds the server with `cargo`. This needs about 1.5 GB of RAM during installation. It then downloads `yt-dlp` and a static `ffmpeg` into `bin/`.
+4. Start the server. The console shows `ccyt listening on 0.0.0.0:<port>`.
+
+Variables:
+
+| Variable | Meaning |
+|---|---|
+| `CCYT_TOKEN` | Optional API key. If set, the client must use `ytplayer <url> <key>`. |
+| `AUTO_UPDATE_YTDLP` | Runs `yt-dlp -U` on every start (recommended). |
+| `CCYT_COOKIES` | Path to a `cookies.txt`. Needed when YouTube says *"Sign in to confirm you're not a bot"*, which often happens on datacenter IPs. |
+| `CCYT_YTDLP_ARGS` | Extra yt-dlp arguments. |
+| `CCYT_AUDIO_FILTER` | Custom ffmpeg filter chain, for experts only. |
+
+Instead of cloning from Git, you can also upload the project to `/src` (folders `server/` and `cc/`) or put a prebuilt `ccyt-server` in the root directory, clear `GIT_REPO` and reinstall.
+
+### Manual
+
+You need Rust, plus `yt-dlp` and `ffmpeg` in your `PATH`.
+
+```sh
+cd server
+cargo build --release
+SERVER_PORT=8080 CCYT_TOKEN=secret ./target/release/ccyt-server
+```
+
+More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_YTDLP` and `CCYT_FFMPEG` (paths to the binaries).
+
+### API
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | Returns `ok`. |
+| `GET /api/search?q=..&limit=10` | `{"results":[{id,title,author,duration}]}` |
+| `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly. |
+| `GET /api/thumb?id=..&w=..&h=..&fixed=f:111111,0:f0f0f0&fit=contain\|cover&dither=0.85` | Cover for `w`×`h` text cells: `{palette:[16], rows:[[text,fg,bg]]}`. `text` is base32-encoded, character = `128 + tonumber(c, 32)`. |
+| `WS /api/stream?id=..&start=0&chunk=16384` | Pull protocol: the server first sends `{"type":"meta",...}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128). At the end the server sends `{"type":"eof"}`. |
+| `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
+
+If a token is set, every `/api` call needs `?key=<token>` or the `X-CCYT-Key` header.
+
+## Minecraft / CC:Tweaked
+
+**Important:** By default, CC:Tweaked blocks HTTP connections to private addresses (`127.0.0.1`, `192.168.x.x` and so on). If the API runs in the same network or on the same machine, add an exception in `config/computercraft-server.toml` (on servers in `world/serverconfig/`) before the `$private → deny` rule:
+
+```toml
+[[http.rules]]
+    host = "192.168.1.50"   # IP of the API
+    action = "allow"
+```
+
+Without this exception the client reports `Domain not permitted`.
+
+### Installing in-game
+
+```
+wget http://<server>:<port>/ytplayer.lua ytplayer.lua
+ytplayer                    -- or: ytplayer http://<server>:<port> <key>
+```
+
+The server URL and key are saved, so afterwards `ytplayer` is enough.
+
+### Setup
+
+- An **Advanced Computer** is required.
+- You need at least one **speaker**. Multiple speakers play the same audio in sync.
+- **Monitors** are optional, in any number and size. Advanced monitors are needed for colour and touch.
+
+The UI adapts automatically:
+
+| Setup | Behaviour |
+|---|---|
+| computer only | Full UI on the terminal: cover, controls, queue, search via keyboard. |
+| 1 monitor | Full UI on the monitor. Search works through an on-screen keyboard. |
+| 2 monitors | The largest shows *Now Playing* with a big cover, the second shows queue, search and controls. |
+| 3+ monitors | All others show the cover in full screen with title and progress. |
+
+For each screen the client picks the layout with the largest cover area based on the aspect ratio: on wide screens the cover goes left, on tall screens it goes on top. Screens too flat for a list show *Now Playing* only. Very small screens (below 26×7 characters) show a mini view. The monitor text scale is chosen automatically: 0.5 for cover screens so the image is as sharp as possible. You can attach, remove or enlarge monitors while the player is running.
+
+Options:
+
+```
+set ytplayer.scale 1                               -- fixed text scale instead of auto
+set ytplayer.roles monitor_0=now,monitor_1=list    -- roles: full | now | list | art
+```
+
+### Controls
+
+- **Touch and mouse:** tap a track to play it, `x` removes it. Tap a search result (or its `+`) to add it to the queue, `►` plays it right away. Tap the progress bar to seek.
+- **Keyboard on the computer:** type to search, `Enter` searches or loads a URL (playlists too), `Tab` switches the view, `←`/`→` seeks ±10 s, `↑`/`↓` scrolls, Space (with an empty search) pauses.
+- **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle).
+
+## Development
+
+```sh
+cd server && cargo test --release    # image renderer test
+# Preview any image the way CC shows it:
+CCYT_TEST_IMG=image.png CCYT_TEST_OUT=preview.png cargo test --release -- --nocapture
+```

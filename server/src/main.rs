@@ -1,0 +1,290 @@
+//! ccyt-server: YouTube API for CC:Tweaked.
+//!
+//! Endpoints (all optionally protected with ?key=<CCYT_TOKEN> or header X-CCYT-Key):
+//!   GET /api/health
+//!   GET /api/search?q=..&limit=10          -> {"results":[Track]}
+//!   GET /api/resolve?q=..&limit=10         -> {"results":[Track]}  (video/playlist URL or search)
+//!   GET /api/thumb?id=..&w=..&h=..&fixed=f:0f0f0f,0:f0f0f0&fit=contain|cover&dither=0.85
+//!                                          -> {"w","h","palette":[16],"rows":[[text,fg,bg]]}
+//!   WS  /api/stream?id=..&start=0&chunk=16384   (see audio.rs)
+//!   GET /ytplayer.lua                      -> CC client with the server URL pre-filled (no key)
+
+mod audio;
+mod ccimage;
+mod ytdlp;
+
+use axum::{
+    extract::{Query, State, WebSocketUpgrade},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use image::DynamicImage;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub bind: String,
+    pub token: Option<String>,
+    pub ytdlp: String,
+    pub ffmpeg: String,
+    pub cookies: Option<String>,
+    pub ytdlp_args: Vec<String>,
+    pub audio_filter: String,
+}
+
+impl Config {
+    fn from_env() -> Self {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let port = env("SERVER_PORT").or(env("PORT")).unwrap_or_else(|| "8080".into());
+        let ffmpeg = env("CCYT_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+        let audio_filter = env("CCYT_AUDIO_FILTER").unwrap_or_else(|| audio::detect_filter(&ffmpeg).into());
+        Config {
+            audio_filter,
+            bind: env("CCYT_BIND").unwrap_or_else(|| format!("0.0.0.0:{port}")),
+            token: env("CCYT_TOKEN"),
+            ytdlp: env("CCYT_YTDLP").unwrap_or_else(|| "yt-dlp".into()),
+            ffmpeg,
+            cookies: env("CCYT_COOKIES"),
+            ytdlp_args: env("CCYT_YTDLP_ARGS")
+                .map(|s| s.split_whitespace().map(String::from).collect())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+type ThumbKey = (String, u32, u32, String, ccimage::Fit, u32, bool);
+
+pub struct AppState {
+    pub cfg: Config,
+    pub yt: ytdlp::YtDlp,
+    http: reqwest::Client,
+    images: Mutex<HashMap<String, (Instant, Arc<DynamicImage>)>>,
+    thumbs: Mutex<HashMap<ThumbKey, (Instant, Arc<String>)>>,
+}
+
+// ------------------------------------------------------------------ Errors --
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError(StatusCode::BAD_GATEWAY, e.to_string())
+    }
+}
+
+fn bad(msg: &str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+type Params = Query<HashMap<String, String>>;
+
+fn auth(state: &AppState, q: &HashMap<String, String>, h: &HeaderMap) -> Result<(), ApiError> {
+    let Some(tok) = &state.cfg.token else { return Ok(()) };
+    let given = q
+        .get("key")
+        .map(String::as_str)
+        .or_else(|| h.get("x-ccyt-key").and_then(|v| v.to_str().ok()));
+    if given == Some(tok.as_str()) {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::UNAUTHORIZED, "wrong or missing key".into()))
+    }
+}
+
+fn num<T: std::str::FromStr>(q: &HashMap<String, String>, k: &str, def: T) -> T {
+    q.get(k).and_then(|v| v.parse().ok()).unwrap_or(def)
+}
+
+// --------------------------------------------------------------- Handler ---
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+const LUA_CLIENT: &str = include_str!("../../cc/ytplayer.lua");
+
+/// Serves the Lua client; DEFAULT_SERVER is set from the Host header (+ X-Forwarded-Proto).
+async fn lua_client(h: HeaderMap) -> Response {
+    let host = h.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let safe = !host.is_empty()
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]_".contains(&b));
+    let proto = match h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) {
+        Some("https") => "https",
+        _ => "http",
+    };
+    let body = if safe {
+        LUA_CLIENT.replacen(
+            "local DEFAULT_SERVER = nil",
+            &format!("local DEFAULT_SERVER = \"{proto}://{host}\""),
+            1,
+        )
+    } else {
+        LUA_CLIENT.to_string()
+    };
+    ([("content-type", "text/plain; charset=utf-8")], body).into_response()
+}
+
+async fn search(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
+    auth(&s, &q, &h)?;
+    let query = q.get("q").filter(|v| !v.trim().is_empty()).ok_or_else(|| bad("missing q"))?;
+    let res = s.yt.search(query, num(&q, "limit", 10)).await?;
+    Ok(Json(json!({ "results": res })))
+}
+
+async fn resolve(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
+    auth(&s, &q, &h)?;
+    let query = q.get("q").filter(|v| !v.trim().is_empty()).ok_or_else(|| bad("missing q"))?;
+    let res = s.yt.resolve(query, num(&q, "limit", 10)).await?;
+    Ok(Json(json!({ "results": res })))
+}
+
+/// fixed=f:0f0f0f,0:f0f0f0  -> slot (hex digit) : colour (6 hex digits)
+fn parse_fixed(s: &str) -> Result<[Option<u32>; 16], ApiError> {
+    let mut out = [None; 16];
+    for part in s.split(',').filter(|p| !p.is_empty()) {
+        let (slot, col) = part.split_once(':').ok_or_else(|| bad("fixed: slot:rrggbb"))?;
+        let slot = usize::from_str_radix(slot, 16).map_err(|_| bad("fixed: slot must be 0-f"))?;
+        let col = u32::from_str_radix(col, 16).map_err(|_| bad("fixed: colour must be rrggbb"))?;
+        if slot > 15 || col > 0xFF_FFFF {
+            return Err(bad("fixed: out of range"));
+        }
+        out[slot] = Some(col);
+    }
+    Ok(out)
+}
+
+async fn source_image(s: &AppState, id: &str) -> Result<Arc<DynamicImage>, ApiError> {
+    let ttl = Duration::from_secs(3600);
+    if let Some((t, img)) = s.images.lock().unwrap().get(id) {
+        if t.elapsed() < ttl {
+            return Ok(img.clone());
+        }
+    }
+    // highest resolution first; maxresdefault is missing for some videos (404 / 120px placeholder)
+    for name in ["maxresdefault.jpg", "sddefault.jpg", "hqdefault.jpg", "mqdefault.jpg"] {
+        let url = format!("https://i.ytimg.com/vi/{id}/{name}");
+        let Ok(resp) = s.http.get(&url).send().await else { continue };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = resp.bytes().await else { continue };
+        let Ok(img) = image::load_from_memory(&bytes) else { continue };
+        if img.width() < 200 {
+            continue;
+        }
+        let img = Arc::new(img);
+        let mut c = s.images.lock().unwrap();
+        c.retain(|_, (t, _)| t.elapsed() < ttl);
+        if c.len() > 128 {
+            c.clear();
+        }
+        c.insert(id.to_string(), (Instant::now(), img.clone()));
+        return Ok(img);
+    }
+    Err(ApiError(StatusCode::NOT_FOUND, "no thumbnail".into()))
+}
+
+async fn thumb(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) -> Result<Response, ApiError> {
+    auth(&s, &q, &h)?;
+    let id = q.get("id").filter(|v| ytdlp::valid_id(v)).ok_or_else(|| bad("invalid id"))?.clone();
+    let w: u32 = num(&q, "w", 0);
+    let hh: u32 = num(&q, "h", 0);
+    if w == 0 || hh == 0 || w > 400 || hh > 200 {
+        return Err(bad("invalid w/h (1..400 x 1..200)"));
+    }
+    let fixed_s = q.get("fixed").cloned().unwrap_or_default();
+    let fixed = parse_fixed(&fixed_s)?;
+    if fixed.iter().flatten().count() > 14 {
+        return Err(bad("at most 14 fixed colours"));
+    }
+    let fit = if q.get("fit").map(String::as_str) == Some("cover") { ccimage::Fit::Cover } else { ccimage::Fit::Contain };
+    let dither: f32 = num(&q, "dither", 0.85f32).clamp(0.0, 1.0);
+    let trim = q.get("trim").map(String::as_str) != Some("0");
+    let bg_slot = q.get("bg").and_then(|v| usize::from_str_radix(v, 16).ok()).unwrap_or(15).min(15);
+    let key: ThumbKey = (id.clone(), w, hh, format!("{fixed_s}|{bg_slot}"), fit, (dither * 100.0) as u32, trim);
+
+    let cached = s.thumbs.lock().unwrap().get(&key).map(|(_, v)| v.clone());
+    let body = match cached {
+        Some(b) => b,
+        None => {
+            let img = source_image(&s, &id).await?;
+            let r = tokio::task::spawn_blocking(move || {
+                ccimage::render(&img, w, hh, &fixed, fit, bg_slot, dither, trim)
+            })
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let b = Arc::new(serde_json::to_string(&r).unwrap());
+            let mut c = s.thumbs.lock().unwrap();
+            if c.len() > 256 {
+                c.clear();
+            }
+            c.insert(key, (Instant::now(), b.clone()));
+            b
+        }
+    };
+    Ok(([("content-type", "application/json")], (*body).clone()).into_response())
+}
+
+async fn stream(
+    State(s): State<Arc<AppState>>,
+    Query(q): Params,
+    h: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    auth(&s, &q, &h)?;
+    let id = q.get("id").filter(|v| ytdlp::valid_id(v)).ok_or_else(|| bad("invalid id"))?.clone();
+    let start: f64 = num(&q, "start", 0.0f64).max(0.0);
+    // CC:Tweaked: websocket messages max. 128 KiB (default), playAudio max. 128*1024 samples
+    let chunk: usize = num(&q, "chunk", 16384usize).clamp(1024, 131_072);
+    Ok(ws
+        .max_message_size(1 << 16)
+        .on_upgrade(move |sock| audio::handle(sock, s, id, start, chunk)))
+}
+
+#[tokio::main]
+async fn main() {
+    let cfg = Config::from_env();
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) ccyt-server")
+        .build()
+        .expect("http client");
+    let state = Arc::new(AppState {
+        yt: ytdlp::YtDlp::new(cfg.clone()),
+        cfg: cfg.clone(),
+        http,
+        images: Mutex::new(HashMap::new()),
+        thumbs: Mutex::new(HashMap::new()),
+    });
+
+    let app = Router::new()
+        .route("/api/health", get(health))
+        .route("/ytplayer.lua", get(lua_client))
+        .route("/api/search", get(search))
+        .route("/api/resolve", get(resolve))
+        .route("/api/thumb", get(thumb))
+        .route("/api/stream", get(stream))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(&cfg.bind).await.expect("failed to bind");
+    println!(
+        "ccyt listening on {} (token: {}, yt-dlp: {}, ffmpeg: {}, resampler: {})",
+        cfg.bind,
+        if cfg.token.is_some() { "on" } else { "off" },
+        cfg.ytdlp,
+        cfg.ffmpeg,
+        if cfg.audio_filter.contains("soxr") { "soxr" } else { "swr" }
+    );
+    axum::serve(listener, app).await.expect("server");
+}

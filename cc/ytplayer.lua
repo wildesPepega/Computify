@@ -1,0 +1,1052 @@
+--[[ ytplayer.lua - YouTube player for CC:Tweaked
+  Requires:  Advanced Computer, at least 1 speaker, optionally any number of (advanced) monitors.
+  Server:    ccyt-server (Rust), see README.
+
+  Usage:     ytplayer [server-url] [key]
+             (values are saved, afterwards just run "ytplayer")
+  Options:   set ytplayer.scale 0.5        fixed text scale for monitors (default: auto)
+             set ytplayer.roles monitor_0=now,monitor_1=list
+                                          roles: full | now | list | art
+  Keyboard (computer): type = search, Enter = search/load URL, Tab = switch view,
+             left/right = -/+10 s, up/down = scroll, Space (empty search) = pause
+]]
+
+local DEFAULT_SERVER = nil -- filled in automatically when downloaded from the server
+
+-- ------------------------------------------------------------ Settings -----
+settings.define("ytplayer.server", { description = "URL of the ccyt-server", type = "string" })
+settings.define("ytplayer.key", { description = "API key (CCYT_TOKEN)", type = "string" })
+settings.define("ytplayer.volume", { description = "Volume 0..3", type = "number", default = 1 })
+settings.define("ytplayer.scale", { description = "Monitor text scale (auto or 0.5..5)", type = "string", default = "auto" })
+settings.define("ytplayer.roles", { description = "Monitor roles, e.g. monitor_0=now,monitor_1=list", type = "string", default = "" })
+
+local args = { ... }
+if args[1] then settings.set("ytplayer.server", args[1]) end
+if args[2] then settings.set("ytplayer.key", args[2]) end
+if args[1] or args[2] then settings.save() end
+
+if not http then error("The HTTP API is disabled in the CC:Tweaked config.", 0) end
+if not term.isColour() then error("Please use an Advanced Computer.", 0) end
+
+local SERVER = settings.get("ytplayer.server") or DEFAULT_SERVER
+if not SERVER or SERVER == "" then
+  write("Server URL (e.g. http://1.2.3.4:8080): ")
+  SERVER = read()
+  settings.set("ytplayer.server", SERVER)
+  settings.save()
+end
+SERVER = SERVER:gsub("/+$", "")
+local WS_SERVER = SERVER:gsub("^http", "ws")
+local KEY = settings.get("ytplayer.key") or ""
+
+local RATE = 48000
+local CHUNK = 16384 -- samples per WebSocket message (~0.34 s)
+
+-- UI colours: these palette slots stay fixed, the remaining 11 are used by the cover image
+local FIXED = { [0] = 0xF0F0F0, [7] = 0x2A2A2A, [8] = 0x9A9A9A, [14] = 0xE53935, [15] = 0x111111 }
+local FIXED_PARAM = "0:f0f0f0,7:2a2a2a,8:9a9a9a,e:e53935,f:111111"
+local BG, FG, PANEL, DIM, ACC = "f", "0", "7", "8", "e"
+
+-- -------------------------------------------------------------- State -------
+local S = {
+  queue = {}, idx = 0, playing = false, ended = false,
+  startAt = 0, dur = nil, t0 = nil, p0 = 0, pmax = 0,
+  volume = settings.get("ytplayer.volume") or 1,
+  loop = "off", shuffle = false,
+  results = {}, query = "", tab = "queue",
+  gen = 0, buffering = false, status = nil, statusT = 0, err = nil,
+}
+
+local displays, displayByName, speakers = {}, {}, {}
+local needRedraw, needRescan = true, false
+local jobs = {}
+
+local function dirty()
+  needRedraw = true
+  os.queueEvent("ytp_redraw")
+end
+
+local function setStatus(msg, isErr)
+  S.status, S.err, S.statusT = msg, isErr and msg or nil, os.clock()
+  dirty()
+end
+
+-- ------------------------------------------------------------- Helpers ------
+-- UTF-8 -> CC charset (upper half = ISO-8859-1, covers most accented letters)
+local function toCC(s)
+  if type(s) ~= "string" then return "" end
+  local ok, out = pcall(function()
+    local t = {}
+    for _, cp in utf8.codes(s) do
+      if cp < 128 then t[#t + 1] = string.char(cp)
+      elseif cp >= 160 and cp < 256 then t[#t + 1] = string.char(cp)
+      elseif cp == 0x2013 or cp == 0x2014 then t[#t + 1] = "-"
+      elseif cp == 0x2018 or cp == 0x2019 then t[#t + 1] = "'"
+      elseif cp == 0x201C or cp == 0x201D then t[#t + 1] = '"'
+      else t[#t + 1] = "?" end
+    end
+    return table.concat(t)
+  end)
+  return ok and out or s:gsub("[\128-\255]", "?")
+end
+
+local function fmtTime(t)
+  if not t then return "--:--" end
+  t = math.max(0, math.floor(t))
+  local h, m, s = math.floor(t / 3600), math.floor(t / 60) % 60, t % 60
+  if h > 0 then return string.format("%d:%02d:%02d", h, m, s) end
+  return string.format("%d:%02d", m, s)
+end
+
+local function trunc(s, n)
+  if n <= 0 then return "" end
+  if #s <= n then return s end
+  if n <= 2 then return s:sub(1, n) end
+  return s:sub(1, n - 2) .. ".."
+end
+
+local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+
+local function query(params)
+  local q = {}
+  for k, v in pairs(params or {}) do q[#q + 1] = k .. "=" .. textutils.urlEncode(tostring(v)) end
+  if KEY ~= "" then q[#q + 1] = "key=" .. textutils.urlEncode(KEY) end
+  return #q > 0 and ("?" .. table.concat(q, "&")) or ""
+end
+
+local function api(path, params)
+  local url = SERVER .. path .. query(params)
+  local h, err, resp = http.get(url)
+  local body
+  if h then body = h.readAll(); h.close()
+  elseif resp then body = resp.readAll(); resp.close() end
+  local data = body and textutils.unserialiseJSON(body)
+  if not h then error((type(data) == "table" and data.error) or err or "HTTP error", 0) end
+  if type(data) ~= "table" then error("invalid server response", 0) end
+  return data
+end
+
+local function addJob(fn)
+  jobs[#jobs + 1] = fn
+  os.queueEvent("ytp_job")
+end
+
+local function cleanTracks(list)
+  local out = {}
+  for _, t in ipairs(list or {}) do
+    out[#out + 1] = { id = t.id, title = toCC(t.title), author = toCC(t.author), duration = t.duration }
+  end
+  return out
+end
+
+-- ----------------------------------------------------------- Playback -------
+local function curPos()
+  if S.playing and S.t0 then
+    return math.min(S.p0 + (os.epoch("utc") - S.t0) / 1000, S.pmax)
+  end
+  return S.startAt or 0
+end
+
+local function bump()
+  S.gen = S.gen + 1
+  S.t0 = nil
+  os.queueEvent("ytp_ctl")
+  os.queueEvent("ytp_art")
+  dirty()
+end
+
+local function playIndex(i)
+  if not S.queue[i] then return end
+  S.idx, S.startAt, S.playing, S.ended = i, 0, true, false
+  S.dur = S.queue[i].duration
+  bump()
+end
+
+local function togglePlay()
+  if S.idx == 0 or not S.queue[S.idx] then
+    if #S.queue > 0 then playIndex(1) end
+    return
+  end
+  if S.playing then
+    S.startAt = curPos()
+    S.playing = false
+  else
+    if S.ended then S.startAt = 0 end
+    S.playing, S.ended = true, false
+  end
+  bump()
+end
+
+local function nextIndex(auto)
+  local n = #S.queue
+  if n == 0 then return nil end
+  if auto and S.loop == "one" then return S.idx end
+  if S.shuffle and n > 1 then
+    local i
+    repeat i = math.random(n) until i ~= S.idx
+    return i
+  end
+  if S.idx + 1 <= n then return S.idx + 1 end
+  if S.loop == "all" then return 1 end
+  return nil
+end
+
+local function nextTrack(auto)
+  local i = nextIndex(auto)
+  if i then
+    playIndex(i)
+  elseif auto then
+    S.playing, S.ended, S.startAt = false, true, 0
+    bump()
+  end
+end
+
+local function prevTrack()
+  if curPos() > 4 or S.idx <= 1 then
+    S.startAt = 0
+    bump()
+  else
+    playIndex(S.idx - 1)
+  end
+end
+
+local function seek(t)
+  if not S.queue[S.idx] then return end
+  if S.dur then t = clamp(t, 0, math.max(0, S.dur - 1)) else t = math.max(0, t) end
+  S.startAt = t
+  bump()
+end
+
+local function setVolume(v)
+  S.volume = clamp(math.floor(v * 10 + 0.5) / 10, 0, 3)
+  settings.set("ytplayer.volume", S.volume)
+  settings.save()
+  dirty()
+end
+
+local function addTracks(list, playFirst)
+  if #list == 0 then return end
+  local first = #S.queue + 1
+  for _, t in ipairs(list) do S.queue[#S.queue + 1] = t end
+  if playFirst or S.idx == 0 or S.ended then playIndex(first) else dirty() end
+end
+
+local function playNow(track)
+  local pos = S.idx + 1
+  table.insert(S.queue, pos, track)
+  playIndex(pos)
+end
+
+local function removeAt(i)
+  if not S.queue[i] then return end
+  table.remove(S.queue, i)
+  if i < S.idx then
+    S.idx = S.idx - 1
+    dirty()
+  elseif i == S.idx then
+    if S.queue[i] and S.playing then
+      playIndex(i)
+    else
+      S.idx = math.min(S.idx, #S.queue)
+      if S.idx == 0 then S.playing = false end
+      S.startAt = 0
+      bump()
+    end
+  else
+    dirty()
+  end
+end
+
+local function clearQueue()
+  S.queue, S.idx, S.playing, S.ended, S.startAt, S.dur = {}, 0, false, false, 0, nil
+  bump()
+end
+
+local function doSearch(q)
+  q = (q or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if q == "" then return end
+  local isUrl = q:match("^https?://") ~= nil
+  setStatus(isUrl and "Loading URL..." or ("Searching: " .. q))
+  addJob(function()
+    local ok, res = pcall(api, "/api/resolve", { q = q, limit = 25 })
+    if not ok then return setStatus(tostring(res), true) end
+    local list = cleanTracks(res.results)
+    if isUrl then
+      addTracks(list, false)
+      S.tab = "queue"
+      setStatus(#list .. " tracks added")
+    else
+      S.results = list
+      S.tab = "search"
+      for _, d in ipairs(displays) do d.scroll.search = 0 end
+      setStatus(#list .. " results")
+    end
+  end)
+end
+
+-- ------------------------------------------------------------------ Audio ---
+local function stopSpeakers()
+  for _, s in ipairs(speakers) do pcall(s.stop) end
+end
+
+local function decode(msg)
+  local out, n, byte = {}, #msg, string.byte
+  for i = 1, n, 2048 do
+    local t = { byte(msg, i, math.min(i + 2047, n)) }
+    for k = 1, #t do out[i + k - 1] = t[k] - 128 end
+  end
+  return out
+end
+
+-- Returns "eof", "abort" or "error", msg
+local function streamTrack(track, start, gen)
+  S.buffering = true
+  dirty()
+  local url = WS_SERVER .. "/api/stream" .. query({ id = track.id, start = string.format("%.2f", start), chunk = CHUNK })
+  local ws, err = http.websocket(url)
+  if not ws then return "error", err or "WebSocket connection failed" end
+  if S.gen ~= gen then ws.close(); return "abort" end
+
+  -- Own inbox: the generic os.pullEvent() used while waiting for the speaker must not
+  -- swallow websocket_message events (CC delivers messages only as events).
+  local inbox = {}
+  local function receive(timeout)
+    if #inbox > 0 then return table.unpack(table.remove(inbox, 1)) end
+    return ws.receive(timeout)
+  end
+  local function waitEvent()
+    local ev = { os.pullEvent() }
+    if ev[1] == "websocket_message" and ev[2] == url then inbox[#inbox + 1] = { ev[3], ev[4] } end
+  end
+
+  local ok, res, emsg = pcall(function()
+    local first = receive(30)
+    if S.gen ~= gen then return "abort" end
+    local meta = first and textutils.unserialiseJSON(first)
+    if type(meta) ~= "table" then return "error", "no response from server" end
+    if meta.type == "error" then return "error", meta.msg end
+    if meta.duration then S.dur = meta.duration end
+    S.p0, S.pmax, S.t0 = start, start, nil
+    ws.send("n")
+    while true do
+      local msg, bin = receive(30)
+      if S.gen ~= gen then return "abort" end
+      if not msg then return "error", "timeout while streaming" end
+      if not bin then
+        local m = textutils.unserialiseJSON(msg) or {}
+        if m.type == "eof" then return "eof" end
+        if m.type == "error" then return "error", m.msg end
+      else
+        ws.send("n") -- request the next block while this one plays
+        local buf = decode(msg)
+        local pending = {}
+        for i, s in ipairs(speakers) do pending[i] = s end
+        while next(pending) do
+          for i, s in pairs(pending) do
+            if s.playAudio(buf, S.volume) then pending[i] = nil end
+          end
+          if next(pending) then
+            waitEvent()
+            if S.gen ~= gen then return "abort" end
+          end
+        end
+        if not S.t0 then S.t0 = os.epoch("utc"); S.buffering = false; dirty() end
+        S.pmax = S.pmax + #buf / RATE
+      end
+    end
+  end)
+  pcall(ws.close)
+  if not ok then return "error", tostring(res) end
+  return res, emsg
+end
+
+-- wait for the speaker buffer to drain (end of track), abortable
+local function drain(gen)
+  local rest = S.pmax - curPos()
+  if rest <= 0 then return true end
+  local timer = os.startTimer(rest + 0.2)
+  while true do
+    local e, p = os.pullEvent()
+    if S.gen ~= gen then return false end
+    if e == "timer" and p == timer then return true end
+  end
+end
+
+local function audioLoop()
+  local errors = 0
+  while true do
+    local track = S.queue[S.idx]
+    if S.playing and track and #speakers > 0 then
+      local gen = S.gen
+      local res, msg = streamTrack(track, S.startAt or 0, gen)
+      S.buffering = false
+      if res == "abort" then
+        stopSpeakers()
+      elseif res == "eof" then
+        errors = 0
+        if drain(gen) and S.gen == gen then nextTrack(true) end
+      elseif res == "error" and S.gen == gen then
+        stopSpeakers()
+        errors = errors + 1
+        setStatus("Error: " .. tostring(msg), true)
+        if errors >= math.max(3, #S.queue) then
+          S.playing = false
+          errors = 0
+          bump()
+        else
+          local timer = os.startTimer(2)
+          repeat local e, p = os.pullEvent() until (e == "timer" and p == timer) or S.gen ~= gen
+          if S.gen == gen then nextTrack(true) end
+        end
+      end
+      dirty()
+    else
+      if S.playing and track and #speakers == 0 then setStatus("No speaker attached!", true) end
+      os.pullEvent("ytp_ctl")
+    end
+  end
+end
+
+-- ------------------------------------------------------------- Worker -------
+local function workerLoop()
+  while true do
+    if #jobs > 0 then
+      local job = table.remove(jobs, 1)
+      local ok, e = pcall(job)
+      if not ok then setStatus(tostring(e), true) end
+      dirty()
+    else
+      os.pullEvent("ytp_job")
+    end
+  end
+end
+
+-- ---------------------------------------------------------- Displays --------
+local function applyPalette(target, palette)
+  for i = 0, 15 do
+    local c = 2 ^ i
+    if palette and palette[i + 1] then
+      target.setPaletteColour(c, palette[i + 1])
+    elseif FIXED[i] then
+      target.setPaletteColour(c, FIXED[i])
+    else
+      target.setPaletteColour(c, term.nativePaletteColour(c))
+    end
+  end
+end
+
+-- Derive the monitor size in blocks from the current character size (CC:Tweaked formula)
+local function monBlocks(mon)
+  local s = mon.getTextScale()
+  local w, h = mon.getSize()
+  return math.floor(w * 6 * s / 64 + 0.3125 + 0.5), math.floor(h * 9 * s / 64 + 0.3125 + 0.5)
+end
+
+local function sizeAt(bw, bh, s)
+  return math.max(1, math.floor((bw - 0.3125) * 64 / (6 * s) + 0.5)),
+         math.max(1, math.floor((bh - 0.3125) * 64 / (9 * s) + 0.5))
+end
+
+local function chooseScale(bw, bh, role)
+  local fixed = tonumber(settings.get("ytplayer.scale"))
+  if fixed then return clamp(math.floor(fixed * 2 + 0.5) / 2, 0.5, 5) end
+  if role == "now" or role == "art" then return 0.5 end -- maximum image resolution
+  local minW, minH = 64, 24
+  if role == "list" then minW, minH = 36, 14 end
+  local best = 0.5
+  for _, s in ipairs({ 1, 1.5, 2 }) do
+    local w, h = sizeAt(bw, bh, s)
+    if w >= minW and h >= minH then best = s end
+  end
+  return best
+end
+
+local function parseRoles()
+  local out = {}
+  for name, role in (settings.get("ytplayer.roles") or ""):gmatch("([^,=%s]+)%s*=%s*(%a+)") do out[name] = role end
+  return out
+end
+
+-- Layout: returns rectangles {x,y,w,h} for each component, based on size, aspect ratio and role
+local function computeLayout(w, h, role, canArt)
+  local L = {}
+  local function stack(x, y, cw, maxH, center)
+    -- info (2 rows), progress, controls
+    local need = 4
+    if center and maxH > need then y = y + math.floor((maxH - need) / 2) end
+    L.info = { x = x, y = y, w = cw, h = 2 }
+    L.progress = { x = x, y = y + 2, w = cw, h = 1 }
+    L.controls = { x = x, y = y + 3, w = cw, h = 1 }
+    return y + 4
+  end
+
+  if role == "art" and canArt and w >= 12 and h >= 6 then
+    L.art = { x = 1, y = 1, w = w, h = h - 2 }
+    L.info = { x = 1, y = h - 1, w = w, h = 1 }
+    L.progress = { x = 1, y = h, w = w, h = 1 }
+    return L
+  end
+  if w < 26 or h < 7 then
+    L.mini = true
+    return L
+  end
+
+  L.header = { x = 1, y = 1, w = w, h = 1 }
+  local top = 2
+  if role == "list" then
+    L.list = { x = 1, y = top, w = w, h = h - top - 1 }
+    L.progress = { x = 1, y = h - 1, w = w, h = 1 }
+    L.controls = { x = 1, y = h, w = w, h = 1 }
+    return L
+  end
+
+  local avH = h - top + 1
+  local wantList = role == "full" and avH >= 14 -- too flat for a list -> behave like "now"
+  local wantArt = canArt and (role == "full" or role == "now")
+  local now = not wantList
+
+  if wantArt then
+    -- Cover is 16:9 -> 8:3 in text cells (cell = 2x3 square sub-pixels).
+    -- Compute two candidates, the one with the larger cover area wins.
+    -- A: cover left, info to the right (wide screens)
+    local aH = now and avH or math.max(4, math.floor(avH * 0.5))
+    local aW = math.min(w - 23, math.floor(w * (now and 0.75 or 0.5)), math.floor(aH * 8 / 3))
+    aH = math.min(aH, math.floor(aW * 3 / 8 + 0.5))
+    local areaA = (aW >= 12 and aH >= 4) and aW * aH or 0
+    -- B: cover on top, info below (tall/narrow screens)
+    local bH = math.min(now and (avH - 5) or math.floor(avH * 0.45), math.floor(w * 3 / 8))
+    local bW = math.min(w, math.floor(bH * 8 / 3 + 0.5))
+    local areaB = bH >= 4 and bW * bH or 0
+
+    if areaA > 0 and areaA >= areaB then
+      local y = now and (top + math.floor((avH - aH) / 2)) or top
+      L.art = { x = 1, y = y, w = aW, h = aH }
+      stack(aW + 2, y, w - aW - 1, aH, true)
+      if wantList and h - (top + aH) >= 4 then
+        L.list = { x = 1, y = top + aH + 1, w = w, h = h - (top + aH) }
+      end
+      return L
+    elseif areaB > 0 then
+      local y = now and (top + math.floor((avH - bH - 5) / 2)) or top
+      L.art = { x = math.floor((w - bW) / 2) + 1, y = y, w = bW, h = bH }
+      y = stack(1, y + bH + 1, w, 4, false)
+      if wantList and h - y >= 3 then
+        L.list = { x = 1, y = y + 1, w = w, h = h - y }
+      end
+      return L
+    end
+  end
+
+  -- without cover
+  local y = stack(1, top, w, avH, not wantList)
+  if wantList and h - y >= 3 then
+    L.list = { x = 1, y = y + 1, w = w, h = h - y }
+  end
+  return L
+end
+
+local function rescan()
+  needRescan = false
+  local old = displayByName
+  displays, displayByName = {}, {}
+  speakers = { peripheral.find("speaker") }
+
+  local roles = parseRoles()
+  local mons = {}
+  for _, name in ipairs(peripheral.getNames()) do
+    local isMon = peripheral.hasType and peripheral.hasType(name, "monitor") or peripheral.getType(name) == "monitor"
+    if isMon then
+      local m = peripheral.wrap(name)
+      local bw, bh = monBlocks(m)
+      mons[#mons + 1] = { name = name, dev = m, bw = bw, bh = bh, area = bw * bh }
+    end
+  end
+  table.sort(mons, function(a, b) return a.area > b.area end)
+  for i, m in ipairs(mons) do
+    m.role = roles[m.name] or (#mons == 1 and "full") or (i == 1 and "now") or (i == 2 and "list") or "art"
+  end
+
+  local function add(name, dev, isTerm, role, scale)
+    if scale and dev.getTextScale() ~= scale then dev.setTextScale(scale) end
+    local w, h = dev.getSize()
+    local d = old[name]
+    if not d or d.w ~= w or d.h ~= h or d.role ~= role then
+      d = { scroll = { queue = 0, search = 0 } , art = nil, artKey = nil }
+      d.win = window.create(dev, 1, 1, w, h, false)
+      applyPalette(d.win, nil)
+    end
+    d.name, d.dev, d.isTerm, d.role, d.w, d.h = name, dev, isTerm, role, w, h
+    d.color = dev.isColour()
+    d.layout = computeLayout(w, h, role, d.color)
+    displays[#displays + 1] = d
+    displayByName[name] = d
+  end
+
+  add("term", term.native(), true, "full", nil)
+  for _, m in ipairs(mons) do
+    add(m.name, m.dev, false, m.role, chooseScale(m.bw, m.bh, m.role))
+  end
+  os.queueEvent("ytp_art")
+  os.queueEvent("ytp_ctl")
+  dirty()
+end
+
+-- Load cover images matching each display's art area
+local function artLoop()
+  while true do
+    local work = false
+    for _, d in ipairs(displays) do
+      local track = S.queue[S.idx]
+      local r = d.layout.art
+      local key = (track and r) and (track.id .. "|" .. r.w .. "x" .. r.h) or nil
+      if key ~= d.artKey then
+        work = true
+        d.artKey = key
+        if not key then
+          d.art = nil
+          applyPalette(d.win, nil)
+        else
+          local ok, res = pcall(api, "/api/thumb", {
+            id = track.id, w = r.w, h = r.h, fixed = FIXED_PARAM, bg = "f", fit = "contain",
+          })
+          if d.artKey == key then
+            if ok and res.rows then
+              for _, row in ipairs(res.rows) do
+                row[1] = row[1]:gsub(".", function(c) return string.char(128 + tonumber(c, 32)) end)
+              end
+              d.art = res
+              applyPalette(d.win, res.palette)
+            else
+              d.art = nil
+              applyPalette(d.win, nil)
+            end
+          end
+        end
+        dirty()
+        break -- display list may have changed meanwhile -> iterate again
+      end
+    end
+    if not work then os.pullEvent("ytp_art") end
+  end
+end
+
+-- ------------------------------------------------------------- Drawing ------
+local function hit(d, x, y, w, h, fn)
+  d.hits[#d.hits + 1] = { x, y, x + w - 1, y + h - 1, fn }
+end
+
+local function put(t, x, y, s, fg, bg)
+  if #s == 0 then return end
+  t.setCursorPos(x, y)
+  t.blit(s, fg:rep(#s), bg:rep(#s))
+end
+
+local function fill(t, r, bg)
+  local line = (" "):rep(r.w)
+  for i = 0, r.h - 1 do put(t, r.x, r.y + i, line, FG, bg) end
+end
+
+local function centerX(r, len) return r.x + math.max(0, math.floor((r.w - len) / 2)) end
+
+local function drawArt(d, r)
+  local t = d.win
+  local a = d.art
+  if a then
+    local ox = r.x + math.floor((r.w - a.w) / 2)
+    local oy = r.y + math.floor((r.h - a.h) / 2)
+    for i, row in ipairs(a.rows) do
+      t.setCursorPos(ox, oy + i - 1)
+      t.blit(row[1], row[2], row[3])
+    end
+  else
+    fill(t, r, PANEL)
+    local s = S.queue[S.idx] and "Loading cover..." or "\14"
+    put(t, centerX(r, #s), r.y + math.floor(r.h / 2), s, DIM, PANEL)
+  end
+end
+
+local function drawHeader(d, r)
+  local t = d.win
+  put(t, r.x, r.y, (" "):rep(r.w), FG, PANEL)
+  put(t, r.x, r.y, " \14 YT-Player", ACC, PANEL)
+  local right = string.format(" Vol %d%% ", math.floor(S.volume * 100 + 0.5))
+  if #speakers == 0 then right = " No speaker!" .. right end
+  put(t, r.x + r.w - #right, r.y, right, #speakers == 0 and ACC or DIM, PANEL)
+  if S.status then
+    local room = r.w - 14 - #right - 2
+    if room > 4 then
+      local s = trunc(S.status, room)
+      put(t, r.x + 14 + math.floor((room - #s) / 2), r.y, s, S.err and ACC or FG, PANEL)
+    end
+  end
+end
+
+local function drawInfo(d, r)
+  local t = d.win
+  local track = S.queue[S.idx]
+  local title = track and track.title or "Queue is empty"
+  local sub = track and track.author or (d.isTerm and "Type to search, Enter to start" or "Tap Search")
+  if r.h == 1 then
+    local s = trunc(title .. (track and (" - " .. sub) or ""), r.w)
+    put(t, centerX(r, #s), r.y, s, FG, BG)
+    return
+  end
+  title, sub = trunc(title, r.w), trunc(sub, r.w)
+  put(t, centerX(r, #title), r.y, title, FG, BG)
+  put(t, centerX(r, #sub), r.y + 1, sub, DIM, BG)
+end
+
+local function drawProgress(d, r)
+  local t = d.win
+  local pos, dur = curPos(), S.dur
+  local left, right = fmtTime(pos), fmtTime(dur)
+  local bx, bw = r.x + #left + 1, r.w - #left - #right - 2
+  if bw < 6 then left, right, bx, bw = "", "", r.x, r.w end
+  put(t, r.x, r.y, left, DIM, BG)
+  put(t, r.x + r.w - #right, r.y, right, DIM, BG)
+  local filled = (dur and dur > 0) and math.floor(bw * clamp(pos / dur, 0, 1) + 0.5) or 0
+  local bar = ("\140"):rep(bw)
+  t.setCursorPos(bx, r.y)
+  t.blit(bar, ACC:rep(filled) .. PANEL:rep(bw - filled), BG:rep(bw))
+  if S.buffering and S.playing then
+    local s = trunc(" Buffering... ", bw)
+    put(t, bx + math.floor((bw - #s) / 2), r.y, s, FG, BG)
+  end
+  if dur and dur > 0 then
+    hit(d, bx, r.y, bw, 1, function(x) seek((x - bx) / math.max(1, bw - 1) * dur) end)
+  end
+end
+
+local function controlButtons()
+  local loopLbl = ({ off = "Rpt", all = "Rpt*", one = "Rpt1" })[S.loop]
+  return {
+    { "|\17", prevTrack, 1 },
+    { S.playing and "\149\149" or "\16", togglePlay, 0, S.playing },
+    { "\16|", function() nextTrack(false) end, 1 },
+    { "-", function() setVolume(S.volume - 0.1) end, 3 },
+    { "+", function() setVolume(S.volume + 0.1) end, 3 },
+    { loopLbl, function()
+        S.loop = ({ off = "all", all = "one", one = "off" })[S.loop]
+        dirty()
+      end, 2, S.loop ~= "off" },
+    { "Shuf", function() S.shuffle = not S.shuffle; dirty() end, 2, S.shuffle },
+  }
+end
+
+local function drawControls(d, r)
+  local t = d.win
+  local btns = controlButtons()
+  local function width(list)
+    local n = 0
+    for _, b in ipairs(list) do n = n + #b[1] + 3 end
+    return n - 1
+  end
+  local maxPrio = 3
+  local shown
+  repeat
+    shown = {}
+    for _, b in ipairs(btns) do if b[3] <= maxPrio then shown[#shown + 1] = b end end
+    maxPrio = maxPrio - 1
+  until width(shown) <= r.w or maxPrio < 0
+  local x = centerX(r, width(shown))
+  for _, b in ipairs(shown) do
+    local lbl = " " .. b[1] .. " "
+    put(t, x, r.y, lbl, FG, b[4] and ACC or PANEL)
+    hit(d, x, r.y, #lbl, 1, b[2])
+    x = x + #lbl + 1
+  end
+end
+
+local function openOSK(d)
+  if d.isTerm then return end
+  d.osk = { text = S.query }
+  dirty()
+end
+
+local function drawList(d, r)
+  local t = d.win
+  local y = r.y
+  -- Tabs
+  put(t, r.x, y, (" "):rep(r.w), FG, BG)
+  local tabs = { { "queue", " Queue (" .. #S.queue .. ") " }, { "search", " Search " } }
+  local x = r.x
+  for _, tb in ipairs(tabs) do
+    put(t, x, y, tb[2], S.tab == tb[1] and FG or DIM, S.tab == tb[1] and ACC or PANEL)
+    local id = tb[1]
+    hit(d, x, y, #tb[2], 1, function() S.tab = id; dirty() end)
+    x = x + #tb[2] + 1
+  end
+  if S.tab == "queue" and #S.queue > 0 and r.x + r.w - x >= 8 then
+    local lbl = " Clear "
+    put(t, r.x + r.w - #lbl, y, lbl, FG, PANEL)
+    hit(d, r.x + r.w - #lbl, y, #lbl, 1, clearQueue)
+  end
+  y = y + 1
+
+  if S.tab == "search" then
+    local hint = d.isTerm and " [Enter]" or " [OK]"
+    local box = "> " .. S.query .. (d.isTerm and "_" or "")
+    if #box > r.w - #hint then box = ".." .. box:sub(-(r.w - #hint - 2)) end
+    put(t, r.x, y, box .. (" "):rep(r.w - #box - #hint), FG, PANEL)
+    put(t, r.x + r.w - #hint, y, hint, DIM, PANEL)
+    hit(d, r.x, y, r.w - #hint, 1, function() openOSK(d) end)
+    hit(d, r.x + r.w - #hint, y, #hint, 1, function() doSearch(S.query) end)
+    y = y + 1
+  end
+
+  local items = S.tab == "queue" and S.queue or S.results
+  local rows = r.y + r.h - y
+  if rows <= 0 then return end
+  local maxScroll = math.max(0, #items - rows)
+  d.scroll[S.tab] = clamp(d.scroll[S.tab] or 0, 0, maxScroll)
+  if S.tab == "queue" and d.lastIdx ~= S.idx then
+    -- keep the current track visible
+    d.lastIdx = S.idx
+    if S.idx > 0 and (S.idx <= d.scroll.queue or S.idx > d.scroll.queue + rows) then
+      d.scroll.queue = clamp(S.idx - 2, 0, maxScroll)
+    end
+  end
+  local scroll = d.scroll[S.tab]
+  local bar = #items > rows
+  local lw = r.w - (bar and 1 or 0)
+
+  if #items == 0 then
+    local msg = S.tab == "queue" and "Empty - add tracks via Search" or "No results"
+    msg = trunc(msg, r.w)
+    put(t, centerX(r, #msg), y + math.floor(rows / 2), msg, DIM, BG)
+  end
+
+  for i = 1, rows do
+    local idx = i + scroll
+    local it = items[idx]
+    local ry = y + i - 1
+    if it then
+      local current = S.tab == "queue" and idx == S.idx
+      local mark = current and (S.playing and "\16 " or "\149 ") or (S.tab == "search" and "\16 " or "  ")
+      local action = S.tab == "queue" and " x" or " +"
+      local dur = it.duration and (" " .. fmtTime(it.duration)) or ""
+      local room = lw - #mark - #dur - #action
+      local title = trunc(it.title .. ((room > 30 and it.author ~= "") and ("  " .. it.author) or ""), room)
+      local line = mark .. title .. (" "):rep(room - #title) .. dur
+      local bg = BG
+      put(t, r.x, ry, line, current and ACC or FG, bg)
+      if S.tab == "search" then put(t, r.x, ry, mark, ACC, bg) end
+      put(t, r.x + lw - #action, ry, action, S.tab == "queue" and DIM or ACC, bg)
+      if S.tab == "queue" then
+        hit(d, r.x, ry, lw - #action, 1, function() playIndex(idx) end)
+        hit(d, r.x + lw - #action, ry, #action, 1, function() removeAt(idx) end)
+      else
+        hit(d, r.x, ry, 2, 1, function() playNow(it); S.tab = "queue"; setStatus("Playing: " .. trunc(it.title, 30)) end)
+        hit(d, r.x + 2, ry, lw - 2, 1, function() addTracks({ it }); setStatus("+ " .. trunc(it.title, 30)) end)
+      end
+    end
+  end
+
+  if bar then
+    local bx = r.x + r.w - 1
+    local thumbH = math.max(1, math.floor(rows * rows / #items))
+    local thumbY = y + math.floor((rows - thumbH) * scroll / math.max(1, maxScroll))
+    for i = 0, rows - 1 do put(t, bx, y + i, "\127", PANEL, BG) end
+    for i = 0, thumbH - 1 do put(t, bx, thumbY + i, " ", FG, DIM) end
+    put(t, bx, y, "\30", FG, PANEL)
+    put(t, bx, y + rows - 1, "\31", FG, PANEL)
+    local tab = S.tab
+    hit(d, bx, y, 1, math.ceil(rows / 2), function() d.scroll[tab] = math.max(0, scroll - (rows - 1)); dirty() end)
+    hit(d, bx, y + math.ceil(rows / 2), 1, rows - math.ceil(rows / 2),
+      function() d.scroll[tab] = math.min(maxScroll, scroll + (rows - 1)); dirty() end)
+  end
+  d.listRect = { x = r.x, y = y, w = r.w, h = rows }
+end
+
+local function drawMini(d)
+  local t, w, h = d.win, d.w, d.h
+  local y = math.max(1, math.floor((h - 3) / 2) + 1)
+  if h >= 3 then
+    drawInfo(d, { x = 1, y = y, w = w, h = 1 })
+    drawProgress(d, { x = 1, y = y + 1, w = w, h = 1 })
+    y = y + 2
+  end
+  -- core controls only
+  local btns = { { "|\17", prevTrack }, { S.playing and "\149\149" or "\16", togglePlay }, { "\16|", function() nextTrack(false) end } }
+  local total = 0
+  for _, b in ipairs(btns) do total = total + #b[1] + 2 end
+  local x = math.max(1, math.floor((w - total) / 2) + 1)
+  for _, b in ipairs(btns) do
+    local lbl = (total <= w) and (" " .. b[1] .. " ") or b[1]
+    put(t, x, y, lbl, FG, PANEL)
+    hit(d, x, y, #lbl, 1, b[2])
+    x = x + #lbl + ((total + 2 <= w) and 1 or 0)
+  end
+end
+
+-- On-screen keyboard for monitors (search without a keyboard)
+local OSK_ROWS = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.:/" }
+
+local function drawOSK(d)
+  local t, w, h = d.win, d.w, d.h
+  fill(t, { x = 1, y = 1, w = w, h = h }, BG)
+  local box = "> " .. d.osk.text .. "_"
+  if #box > w then box = ".." .. box:sub(-(w - 2)) end
+  put(t, 1, 1, box .. (" "):rep(w - #box), FG, PANEL)
+  local kw = math.max(1, math.floor(w / 10))
+  local kh = math.max(1, math.floor((h - 2) / 5))
+  local ox = math.floor((w - kw * 10) / 2) + 1
+  local oy = 3
+  for ri, row in ipairs(OSK_ROWS) do
+    for ci = 1, #row do
+      local ch = row:sub(ci, ci)
+      local kx, ky = ox + (ci - 1) * kw, oy + (ri - 1) * kh
+      local cell = (" "):rep(kw)
+      for j = 0, kh - 1 do put(t, kx, ky + j, cell, FG, ((ri + ci) % 2 == 0) and PANEL or "f") end
+      put(t, kx + math.floor((kw - 1) / 2), ky + math.floor((kh - 1) / 2), ch, FG, ((ri + ci) % 2 == 0) and PANEL or "f")
+      hit(d, kx, ky, kw, kh, function() d.osk.text = d.osk.text .. ch; dirty() end)
+    end
+  end
+  local specials = {
+    { "Space", 3, function() d.osk.text = d.osk.text .. " "; dirty() end, PANEL },
+    { "<-", 2, function() d.osk.text = d.osk.text:sub(1, -2); dirty() end, PANEL },
+    { "OK", 3, function() S.query = d.osk.text; d.osk = nil; doSearch(S.query) end, ACC },
+    { "X", 2, function() d.osk = nil; dirty() end, PANEL },
+  }
+  local ky = oy + 4 * kh
+  local kx = ox
+  for _, sp in ipairs(specials) do
+    local sw = sp[2] * kw - (kw > 1 and 1 or 0)
+    for j = 0, kh - 1 do put(t, kx, ky + j, (" "):rep(sw), FG, sp[4]) end
+    local lbl = trunc(sp[1], sw)
+    put(t, kx + math.floor((sw - #lbl) / 2), ky + math.floor((kh - 1) / 2), lbl, FG, sp[4])
+    hit(d, kx, ky, sw, kh, sp[3])
+    kx = kx + sp[2] * kw
+  end
+end
+
+local function renderDisplay(d)
+  local t = d.win
+  d.hits = {}
+  t.setBackgroundColour(colours.black)
+  t.clear()
+  local L = d.layout
+  if d.osk then
+    drawOSK(d)
+  elseif L.mini then
+    drawMini(d)
+  else
+    if L.header then drawHeader(d, L.header) end
+    if L.art then drawArt(d, L.art) end
+    if L.info then drawInfo(d, L.info) end
+    if L.progress then drawProgress(d, L.progress) end
+    if L.controls then drawControls(d, L.controls) end
+    if L.list then drawList(d, L.list) end
+  end
+  t.setVisible(true)
+  t.setVisible(false)
+end
+
+local function render()
+  needRedraw = false
+  for _, d in ipairs(displays) do
+    local ok, e = pcall(renderDisplay, d)
+    if not ok then needRescan = true; S.status = "UI: " .. tostring(e) end
+  end
+end
+
+-- ----------------------------------------------------------- Input ----------
+local function touch(name, x, y)
+  local d = displayByName[name]
+  if not d or not d.hits then return end
+  for i = #d.hits, 1, -1 do
+    local h = d.hits[i]
+    if x >= h[1] and x <= h[3] and y >= h[2] and y <= h[4] then
+      h[5](x, y)
+      dirty()
+      return
+    end
+  end
+end
+
+local function scrollList(d, dir)
+  if not d then return end
+  d.scroll[S.tab] = math.max(0, (d.scroll[S.tab] or 0) + dir)
+  dirty()
+end
+
+local function mainLoop()
+  local tick = os.startTimer(0.5)
+  render()
+  while true do
+    local ev = { os.pullEventRaw() }
+    local e = ev[1]
+    if e == "terminate" then
+      return
+    elseif e == "timer" and ev[2] == tick then
+      tick = os.startTimer(0.5)
+      if S.status and os.clock() - S.statusT > 5 then S.status, S.err = nil, nil; needRedraw = true end
+      if S.playing then needRedraw = true end
+    elseif e == "monitor_touch" then
+      touch(ev[2], ev[3], ev[4])
+    elseif e == "mouse_click" then
+      touch("term", ev[3], ev[4])
+    elseif e == "mouse_scroll" then
+      scrollList(displayByName.term, ev[2])
+    elseif e == "char" then
+      if ev[2] == " " and S.query == "" then
+        togglePlay()
+      else
+        S.query = S.query .. ev[2]
+        S.tab = "search"
+        dirty()
+      end
+    elseif e == "paste" then
+      S.query = S.query .. ev[2]
+      S.tab = "search"
+      dirty()
+    elseif e == "key" then
+      local k = ev[2]
+      if k == keys.enter or k == keys.numPadEnter then
+        doSearch(S.query)
+      elseif k == keys.backspace then
+        S.query = S.query:sub(1, -2); dirty()
+      elseif k == keys.delete then
+        S.query = ""; dirty()
+      elseif k == keys.tab then
+        S.tab = S.tab == "queue" and "search" or "queue"; dirty()
+      elseif k == keys.left then
+        seek(curPos() - 10)
+      elseif k == keys.right then
+        seek(curPos() + 10)
+      elseif k == keys.up then
+        scrollList(displayByName.term, -1)
+      elseif k == keys.down then
+        scrollList(displayByName.term, 1)
+      end
+    elseif e == "peripheral" or e == "peripheral_detach" or e == "monitor_resize" then
+      needRescan = true
+    end
+    if needRescan then rescan() end
+    if needRedraw then render() end
+  end
+end
+
+-- --------------------------------------------------------------- Start ------
+local function restore()
+  stopSpeakers()
+  for _, d in ipairs(displays) do
+    pcall(function()
+      d.dev.setBackgroundColour(colours.black)
+      d.dev.clear()
+      for i = 0, 15 do d.dev.setPaletteColour(2 ^ i, term.nativePaletteColour(2 ^ i)) end
+      if not d.isTerm then d.dev.setTextScale(1) end
+    end)
+  end
+  term.setCursorPos(1, 1)
+  term.setTextColour(colours.white)
+end
+
+math.randomseed(os.epoch("utc"))
+term.setCursorBlink(false)
+rescan()
+
+local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop)
+restore()
+if not ok and err ~= "Terminated" then printError(err) end
+print("YT-Player stopped.")

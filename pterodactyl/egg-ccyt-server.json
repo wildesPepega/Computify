@@ -1,0 +1,102 @@
+{
+    "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PTERODACTYL PANEL - PTERODACTYL.IO",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-12T19:00:00+01:00",
+    "name": "CC:Tweaked YouTube API (ccyt-server)",
+    "author": "admin@example.com",
+    "description": "Rust API for the CC:Tweaked/ComputerCraft YouTube player: search, playlists, audio streaming (48 kHz PCM for speaker.playAudio) and cover images for monitors. Install in-game with: wget http://<ip>:<port>/ytplayer.lua",
+    "features": null,
+    "docker_images": {
+        "Debian": "ghcr.io/parkervcp/yolks:debian"
+    },
+    "file_denylist": [],
+    "startup": "export PATH=\"/home/container/bin:$PATH\"; if [ \"{{AUTO_UPDATE_YTDLP}}\" = \"1\" ]; then yt-dlp -U || true; fi; ./ccyt-server",
+    "config": {
+        "files": "{}",
+        "startup": "{\"done\": \"ccyt listening on\"}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# Install script for the Pterodactyl egg \"CC:Tweaked YouTube API (ccyt-server)\".\n# Runs in the installer container (rust:1-bookworm); server files live in /mnt/server.\nset -euo pipefail\n\napt-get update -qq\napt-get install -y -qq --no-install-recommends git curl ca-certificates xz-utils >/dev/null\n\nmkdir -p /mnt/server/bin\ncd /mnt/server\n\nARCH=$(uname -m)\ncase \"$ARCH\" in\n  x86_64)  YTDLP_ASSET=yt-dlp_linux;          FFMPEG_ARCH=amd64 ;;\n  aarch64) YTDLP_ASSET=yt-dlp_linux_aarch64;  FFMPEG_ARCH=arm64 ;;\n  *) echo \"Unsupported architecture: $ARCH\"; exit 1 ;;\nesac\n\n# --------------------------------------------------------------- build server\nSRC=\"\"\nif [ -n \"${GIT_REPO:-}\" ]; then\n  echo \">> Cloning ${GIT_REPO} (${GIT_BRANCH:-default branch})\"\n  rm -rf /tmp/ccyt-src\n  if [ -n \"${GIT_BRANCH:-}\" ]; then\n    git clone --depth 1 --branch \"$GIT_BRANCH\" \"$GIT_REPO\" /tmp/ccyt-src\n  else\n    git clone --depth 1 \"$GIT_REPO\" /tmp/ccyt-src\n  fi\n  SRC=/tmp/ccyt-src\nelif [ -f /mnt/server/src/server/Cargo.toml ]; then\n  echo \">> Using uploaded source code in /src\"\n  SRC=/mnt/server/src\nfi\n\nif [ -n \"$SRC\" ]; then\n  echo \">> Building ccyt-server (cargo build --release), this takes a few minutes...\"\n  cd \"$SRC/server\"\n  CARGO_TARGET_DIR=/tmp/ccyt-target cargo build --release\n  cp /tmp/ccyt-target/release/ccyt-server /mnt/server/ccyt-server\n  chmod +x /mnt/server/ccyt-server\n  cd /mnt/server\nelif [ -x /mnt/server/ccyt-server ]; then\n  echo \">> No source given, using the existing /ccyt-server binary\"\nelse\n  echo \"ERROR: GIT_REPO is empty, there is no source code in /src and no prebuilt /ccyt-server.\"\n  echo \"       Set the repository URL in the startup variables or upload the files via SFTP, then reinstall.\"\n  exit 1\nfi\n\n# --------------------------------------------------------------------- yt-dlp\necho \">> Downloading yt-dlp (${YTDLP_ASSET})\"\ncurl -fsSL -o /mnt/server/bin/yt-dlp \"https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}\"\nchmod +x /mnt/server/bin/yt-dlp\n\n# --------------------------------------------------------------------- ffmpeg\necho \">> Downloading static ffmpeg (${FFMPEG_ARCH})\"\nrm -rf /tmp/ffmpeg-static && mkdir -p /tmp/ffmpeg-static\ncurl -fsSL \"https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-${FFMPEG_ARCH}-static.tar.xz\" \\\n  | tar -xJ -C /tmp/ffmpeg-static --strip-components=1\ncp /tmp/ffmpeg-static/ffmpeg /mnt/server/bin/ffmpeg\nchmod +x /mnt/server/bin/ffmpeg\n\necho \">> Done.\"\n/mnt/server/bin/ffmpeg -hide_banner -version | head -n 1 || true\n",
+            "container": "rust:1-bookworm",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "API Key",
+            "description": "Optional key. If set, the CC client must know it: ytplayer <url> <key>. Empty = open.",
+            "env_variable": "CCYT_TOKEN",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:128",
+            "field_type": "text"
+        },
+        {
+            "name": "Auto-update yt-dlp",
+            "description": "Run yt-dlp -U on every start (recommended, YouTube changes often).",
+            "env_variable": "AUTO_UPDATE_YTDLP",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Cookies file",
+            "description": "Path to a cookies.txt (Netscape format) if YouTube says 'Sign in to confirm you're not a bot'. E.g. cookies.txt",
+            "env_variable": "CCYT_COOKIES",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:256",
+            "field_type": "text"
+        },
+        {
+            "name": "Extra yt-dlp arguments",
+            "description": "Appended to every yt-dlp call, e.g. --extractor-args youtube:player_client=web",
+            "env_variable": "CCYT_YTDLP_ARGS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:512",
+            "field_type": "text"
+        },
+        {
+            "name": "Audio filter (advanced)",
+            "description": "Custom ffmpeg -af chain. Empty = optimised default chain (loudnorm + soxr + 8-bit dither).",
+            "env_variable": "CCYT_AUDIO_FILTER",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:1024",
+            "field_type": "text"
+        },
+        {
+            "name": "Git repository",
+            "description": "Repository containing the project (folders server/ and cc/). Empty = upload the source to /src or use a prebuilt /ccyt-server.",
+            "env_variable": "GIT_REPO",
+            "default_value": "https://github.com/wildesPepega/cctyt.git",
+            "user_viewable": true,
+            "user_editable": false,
+            "rules": "nullable|string|max:512",
+            "field_type": "text"
+        },
+        {
+            "name": "Git branch",
+            "description": "Branch of the repository (empty = default branch).",
+            "env_variable": "GIT_BRANCH",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": false,
+            "rules": "nullable|string|max:128",
+            "field_type": "text"
+        }
+    ]
+}
