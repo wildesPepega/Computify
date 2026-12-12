@@ -107,6 +107,8 @@ The UI adapts automatically:
 | 2 monitors | The largest shows *Now Playing* with a big cover, the second shows queue, search and controls. |
 | 3+ monitors | All others show the cover in full screen with title and progress. |
 
+The **Queue** button in the header shows or hides the queue on that screen. With the queue hidden you get a fullscreen player like Spotify's: the cover centred, below it title, artist, progress bar and controls. The choice is saved per screen.
+
 For each screen the client picks the layout with the largest cover area based on the aspect ratio: on wide screens the cover goes left, on tall screens it goes on top. Screens too flat for a list show *Now Playing* only. Very small screens (below 26×7 characters) show a mini view. The monitor text scale is chosen automatically: 0.5 for cover screens so the image is as sharp as possible. You can attach, remove or enlarge monitors while the player is running.
 
 Options:
@@ -114,12 +116,14 @@ Options:
 ```
 set ytplayer.scale 1                               -- fixed text scale instead of auto
 set ytplayer.roles monitor_0=now,monitor_1=list    -- roles: full | now | list | art
+set ytplayer.hidequeue monitor_0                   -- screens with hidden queue (normally set via the Queue button)
 ```
 
 ### Controls
 
 - **Touch and mouse:** tap a track to play it, `x` removes it. Tap a search result (or its `+`) to add it to the queue, `►` plays it right away. Tap the progress bar to seek.
-- **Keyboard on the computer:** type to search, `Enter` searches or loads a URL (playlists too), `Tab` switches the view, `←`/`→` seeks ±10 s, `↑`/`↓` scrolls, Space (with an empty search) pauses.
+- **Links:** paste or type any YouTube link and press `Enter` (or OK on the on-screen keyboard). Supported: `youtu.be/…`, `youtube.com/watch?v=…`, `/shorts/…`, `/live/…`, `/embed/…`, `m.` and `music.youtube.com`, links without `https://`, bare video IDs and playlists (`list=…`). Timestamps (`t=90`, `t=1m30s`, `start=…`, `#t=…`) start the track at that position. A playlist link with a video (`watch?v=…&list=…`) starts at that video.
+- **Keyboard on the computer:** type to search, `Enter` searches or loads a link, `Tab` switches the view, `←`/`→` seeks ±10 s, `↑`/`↓` scrolls, Space (with an empty search) pauses.
 - **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle).
 
 ## Development

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
+use crate::link::{self, YtLink};
 use crate::Config;
 
 #[derive(Serialize, Clone, Debug)]
@@ -17,6 +18,20 @@ pub struct Track {
     pub title: String,
     pub author: String,
     pub duration: Option<f64>,
+    /// start position from a link timestamp (?t=..), only for the linked video
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<f64>,
+}
+
+/// Result of /api/resolve
+#[derive(Serialize, Debug)]
+pub struct Resolved {
+    /// "link" = recognised video/playlist link, "search" = search results
+    pub kind: &'static str,
+    pub results: Vec<Track>,
+    /// for playlist links with &v=..: index (0-based) of the track to start with
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_index: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +66,7 @@ fn track_from(v: &Value) -> Option<Track> {
         .unwrap_or("")
         .to_string();
     let duration = v.get("duration").and_then(Value::as_f64);
-    Some(Track { id, title, author, duration })
+    Some(Track { id, title, author, duration, start: None })
 }
 
 impl YtDlp {
@@ -86,24 +101,67 @@ impl YtDlp {
         Ok(entries(&v))
     }
 
-    /// Resolve a URL (video or playlist), otherwise treat the input as a search query.
-    pub async fn resolve(&self, q: &str, limit: usize) -> Result<Vec<Track>> {
+    /// Metadata of a single video.
+    pub async fn video(&self, id: &str) -> Result<Track> {
+        let url = format!("https://www.youtube.com/watch?v={id}");
+        let v = self.run_json(&["--no-playlist", "--", &url]).await?;
+        track_from(&v).ok_or_else(|| anyhow!("video is unavailable"))
+    }
+
+    /// Entries of a playlist. Mixes (RD...) only work together with a video id.
+    async fn playlist(&self, link: &YtLink) -> Result<Vec<Track>> {
+        let list = link.list.as_deref().unwrap_or_default();
+        let url = match &link.video {
+            Some(v) if list.starts_with("RD") => format!("https://www.youtube.com/watch?v={v}&list={list}"),
+            _ => format!("https://www.youtube.com/playlist?list={list}"),
+        };
+        let v = self.run_json(&["--flat-playlist", "--playlist-end", "500", "--", &url]).await?;
+        Ok(entries(&v))
+    }
+
+    /// Resolve a YouTube link (video, playlist, timestamp, ...) or a bare video id,
+    /// otherwise treat the input as a search query.
+    pub async fn resolve(&self, q: &str, limit: usize) -> Result<Resolved> {
         let q = q.trim();
-        if q.starts_with("http://") || q.starts_with("https://") {
-            let v = self
-                .run_json(&["--flat-playlist", "--playlist-end", "300", "--", q])
-                .await?;
-            if v.get("entries").is_some() {
-                return Ok(entries(&v));
+        if let Some(link) = link::parse(q) {
+            if link.list.is_some() {
+                match self.playlist(&link).await {
+                    Ok(mut tracks) if !tracks.is_empty() => {
+                        let mut start_index =
+                            link.video.as_ref().and_then(|v| tracks.iter().position(|t| &t.id == v));
+                        if start_index.is_none() {
+                            // linked video is not part of the (truncated) list -> play it first
+                            if let Some(v) = &link.video {
+                                if let Ok(t) = self.video(v).await {
+                                    tracks.insert(0, t);
+                                    start_index = Some(0);
+                                }
+                            }
+                        }
+                        if let (Some(i), Some(s)) = (start_index, link.start) {
+                            tracks[i].start = Some(s);
+                        }
+                        return Ok(Resolved { kind: "link", results: tracks, start_index });
+                    }
+                    Err(e) if link.video.is_none() => return Err(e),
+                    Ok(_) if link.video.is_none() => bail!("playlist is empty or private"),
+                    _ => {} // playlist failed -> fall back to the single video
+                }
             }
-            return Ok(track_from(&v).into_iter().collect());
+            if let Some(v) = &link.video {
+                let mut t = self.video(v).await?;
+                t.start = link.start.filter(|s| t.duration.map_or(true, |d| *s < d - 1.0));
+                return Ok(Resolved { kind: "link", results: vec![t], start_index: None });
+            }
+        }
+        if q.contains("://") {
+            bail!("unsupported link (only YouTube videos and playlists)");
         }
         if valid_id(q) && q.bytes().any(|b| b.is_ascii_digit() || b == b'-' || b == b'_') {
-            let url = format!("https://www.youtube.com/watch?v={q}");
-            let v = self.run_json(&["--no-playlist", "--", &url]).await?;
-            return Ok(track_from(&v).into_iter().collect());
+            let t = self.video(q).await?;
+            return Ok(Resolved { kind: "link", results: vec![t], start_index: None });
         }
-        self.search(q, limit).await
+        Ok(Resolved { kind: "search", results: self.search(q, limit).await?, start_index: None })
     }
 
     /// Direct audio URL (bestaudio) + headers. Cached (YouTube URLs expire after ~6 h).

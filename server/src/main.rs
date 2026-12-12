@@ -11,6 +11,7 @@
 
 mod audio;
 mod ccimage;
+mod link;
 mod ytdlp;
 
 use axum::{
@@ -146,7 +147,7 @@ async fn resolve(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap)
     auth(&s, &q, &h)?;
     let query = q.get("q").filter(|v| !v.trim().is_empty()).ok_or_else(|| bad("missing q"))?;
     let res = s.yt.resolve(query, num(&q, "limit", 10)).await?;
-    Ok(Json(json!({ "results": res })))
+    Ok(Json(json!(res)))
 }
 
 /// fixed=f:0f0f0f,0:f0f0f0  -> slot (hex digit) : colour (6 hex digits)

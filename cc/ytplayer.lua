@@ -19,6 +19,7 @@ settings.define("ytplayer.key", { description = "API key (CCYT_TOKEN)", type = "
 settings.define("ytplayer.volume", { description = "Volume 0..3", type = "number", default = 1 })
 settings.define("ytplayer.scale", { description = "Monitor text scale (auto or 0.5..5)", type = "string", default = "auto" })
 settings.define("ytplayer.roles", { description = "Monitor roles, e.g. monitor_0=now,monitor_1=list", type = "string", default = "" })
+settings.define("ytplayer.hidequeue", { description = "Displays with a hidden queue (set via the Queue button)", type = "string", default = "" })
 
 local args = { ... }
 if args[1] then settings.set("ytplayer.server", args[1]) end
@@ -146,7 +147,10 @@ end
 local function cleanTracks(list)
   local out = {}
   for _, t in ipairs(list or {}) do
-    out[#out + 1] = { id = t.id, title = toCC(t.title), author = toCC(t.author), duration = t.duration }
+    out[#out + 1] = {
+      id = t.id, title = toCC(t.title), author = toCC(t.author), duration = t.duration,
+      start = tonumber(t.start), -- timestamp from a link (?t=90, &t=1m30s, ...)
+    }
   end
   return out
 end
@@ -168,9 +172,12 @@ local function bump()
 end
 
 local function playIndex(i)
-  if not S.queue[i] then return end
-  S.idx, S.startAt, S.playing, S.ended = i, 0, true, false
-  S.dur = S.queue[i].duration
+  local track = S.queue[i]
+  if not track then return end
+  S.idx, S.playing, S.ended = i, true, false
+  S.startAt = track.start or 0
+  track.start = nil -- a link timestamp is only used for the first play
+  S.dur = track.duration
   bump()
 end
 
@@ -236,11 +243,13 @@ local function setVolume(v)
   dirty()
 end
 
-local function addTracks(list, playFirst)
+-- startIndex: which of the added tracks to start with (playlist link with &v=...)
+local function addTracks(list, playFirst, startIndex)
   if #list == 0 then return end
   local first = #S.queue + 1
   for _, t in ipairs(list) do S.queue[#S.queue + 1] = t end
-  if playFirst or S.idx == 0 or S.ended then playIndex(first) else dirty() end
+  local idx = first + clamp(startIndex or 1, 1, #list) - 1
+  if playFirst or S.idx == 0 or S.ended then playIndex(idx) else dirty() end
 end
 
 local function playNow(track)
@@ -277,16 +286,20 @@ end
 local function doSearch(q)
   q = (q or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if q == "" then return end
-  local isUrl = q:match("^https?://") ~= nil
-  setStatus(isUrl and "Loading URL..." or ("Searching: " .. q))
+  local looksLikeLink = q:match("^%a+://") or q:match("youtu%.?be") or q:match("youtube%.com")
+  setStatus(looksLikeLink and "Loading link..." or ("Searching: " .. q))
   addJob(function()
     local ok, res = pcall(api, "/api/resolve", { q = q, limit = 25 })
     if not ok then return setStatus(tostring(res), true) end
     local list = cleanTracks(res.results)
-    if isUrl then
-      addTracks(list, false)
+    if res.kind == "link" then -- the server recognised a video/playlist link
+      addTracks(list, false, (tonumber(res.start_index) or 0) + 1)
       S.tab = "queue"
-      setStatus(#list .. " tracks added")
+      if #list == 1 then
+        setStatus("Added: " .. trunc(list[1].title, 40))
+      else
+        setStatus(#list .. " tracks added")
+      end
     else
       S.results = list
       S.tab = "search"
@@ -459,10 +472,11 @@ local function sizeAt(bw, bh, s)
          math.max(1, math.floor((bh - 0.3125) * 64 / (9 * s) + 0.5))
 end
 
-local function chooseScale(bw, bh, role)
+local function chooseScale(bw, bh, role, showList)
   local fixed = tonumber(settings.get("ytplayer.scale"))
   if fixed then return clamp(math.floor(fixed * 2 + 0.5) / 2, 0.5, 5) end
-  if role == "now" or role == "art" then return 0.5 end -- maximum image resolution
+  -- maximum image resolution for cover screens (incl. the fullscreen player with hidden queue)
+  if role == "now" or role == "art" or (role == "full" and showList == false) then return 0.5 end
   local minW, minH = 64, 24
   if role == "list" then minW, minH = 36, 14 end
   local best = 0.5
@@ -480,7 +494,7 @@ local function parseRoles()
 end
 
 -- Layout: returns rectangles {x,y,w,h} for each component, based on size, aspect ratio and role
-local function computeLayout(w, h, role, canArt)
+local function computeLayout(w, h, role, canArt, showList)
   local L = {}
   local function stack(x, y, cw, maxH, center)
     -- info (2 rows), progress, controls
@@ -513,36 +527,63 @@ local function computeLayout(w, h, role, canArt)
   end
 
   local avH = h - top + 1
-  local wantList = role == "full" and avH >= 14 -- too flat for a list -> behave like "now"
+  local canList = role == "full" and avH >= 14 -- too flat for a list -> behave like "now"
+  L.canToggle = canList
+  local wantList = canList and showList ~= false
   local wantArt = canArt and (role == "full" or role == "now")
-  local now = not wantList
 
-  if wantArt then
+  if wantArt and not wantList then
+    -- Fullscreen player (like Spotify): cover centred, below it title, progress bar and controls.
     -- Cover is 16:9 -> 8:3 in text cells (cell = 2x3 square sub-pixels).
-    -- Compute two candidates, the one with the larger cover area wins.
+    local reserve = 5                              -- gap + 2 info rows + progress + controls
+    local margin = avH >= 20 and 2 or 0            -- breathing room top/bottom on big screens
+    local cH = math.min(avH - reserve - margin, math.floor(w * 3 / 8))
+    local cW = math.min(w, math.floor(cH * 8 / 3 + 0.5))
+    local areaC = cH >= 4 and cW * cH or 0
+    -- very flat screens: cover left, info right gives a much bigger cover
+    local sH = avH
+    local sW = math.min(w - 23, math.floor(w * 0.75), math.floor(sH * 8 / 3))
+    sH = math.min(sH, math.floor(sW * 3 / 8 + 0.5))
+    local areaS = (sW >= 12 and sH >= 4) and sW * sH or 0
+
+    if areaC > 0 and areaC * 3 >= areaS then
+      local y = top + math.floor((avH - cH - reserve) / 2)
+      L.art = { x = math.floor((w - cW) / 2) + 1, y = y, w = cW, h = cH }
+      local bw = math.min(w, math.max(cW, 40))     -- block below the cover, at least wide enough for all buttons
+      local bx = math.floor((w - bw) / 2) + 1
+      L.info = { x = bx, y = y + cH + 1, w = bw, h = 2 }
+      L.progress = { x = bx, y = y + cH + 3, w = bw, h = 1 }
+      L.controls = { x = bx, y = y + cH + 4, w = bw, h = 1 }
+      return L
+    elseif areaS > 0 then
+      local y = top + math.floor((avH - sH) / 2)
+      L.art = { x = 1, y = y, w = sW, h = sH }
+      stack(sW + 2, y, w - sW - 1, sH, true)
+      return L
+    end
+  elseif wantArt then
+    -- With queue: cover + info on top, list below over the full width.
     -- A: cover left, info to the right (wide screens)
-    local aH = now and avH or math.max(4, math.floor(avH * 0.5))
-    local aW = math.min(w - 23, math.floor(w * (now and 0.75 or 0.5)), math.floor(aH * 8 / 3))
+    local aH = math.max(4, math.floor(avH * 0.5))
+    local aW = math.min(w - 23, math.floor(w * 0.5), math.floor(aH * 8 / 3))
     aH = math.min(aH, math.floor(aW * 3 / 8 + 0.5))
     local areaA = (aW >= 12 and aH >= 4) and aW * aH or 0
     -- B: cover on top, info below (tall/narrow screens)
-    local bH = math.min(now and (avH - 5) or math.floor(avH * 0.45), math.floor(w * 3 / 8))
+    local bH = math.min(math.floor(avH * 0.45), math.floor(w * 3 / 8))
     local bW = math.min(w, math.floor(bH * 8 / 3 + 0.5))
     local areaB = bH >= 4 and bW * bH or 0
 
     if areaA > 0 and areaA >= areaB then
-      local y = now and (top + math.floor((avH - aH) / 2)) or top
-      L.art = { x = 1, y = y, w = aW, h = aH }
-      stack(aW + 2, y, w - aW - 1, aH, true)
-      if wantList and h - (top + aH) >= 4 then
+      L.art = { x = 1, y = top, w = aW, h = aH }
+      stack(aW + 2, top, w - aW - 1, aH, true)
+      if h - (top + aH) >= 4 then
         L.list = { x = 1, y = top + aH + 1, w = w, h = h - (top + aH) }
       end
       return L
     elseif areaB > 0 then
-      local y = now and (top + math.floor((avH - bH - 5) / 2)) or top
-      L.art = { x = math.floor((w - bW) / 2) + 1, y = y, w = bW, h = bH }
-      y = stack(1, y + bH + 1, w, 4, false)
-      if wantList and h - y >= 3 then
+      L.art = { x = math.floor((w - bW) / 2) + 1, y = top, w = bW, h = bH }
+      local y = stack(1, top + bH + 1, w, 4, false)
+      if h - y >= 3 then
         L.list = { x = 1, y = y + 1, w = w, h = h - y }
       end
       return L
@@ -557,6 +598,30 @@ local function computeLayout(w, h, role, canArt)
   return L
 end
 
+-- Monitors with a hidden queue (saved across restarts)
+local function hiddenSet()
+  local set = {}
+  for name in (settings.get("ytplayer.hidequeue") or ""):gmatch("[^,%s]+") do set[name] = true end
+  return set
+end
+
+local function toggleQueue(d)
+  d.showList = not d.showList
+  local set = hiddenSet()
+  set[d.name] = (not d.showList) or nil
+  local names = {}
+  for name in pairs(set) do names[#names + 1] = name end
+  settings.set("ytplayer.hidequeue", table.concat(names, ","))
+  settings.save()
+  if d.isTerm then
+    d.layout = computeLayout(d.w, d.h, d.role, d.color, d.showList)
+    os.queueEvent("ytp_art")
+    dirty()
+  else
+    needRescan = true -- monitors may switch text scale (0.5 = sharpest cover in fullscreen)
+  end
+end
+
 local function rescan()
   needRescan = false
   local old = displayByName
@@ -564,6 +629,7 @@ local function rescan()
   speakers = { peripheral.find("speaker") }
 
   local roles = parseRoles()
+  local hidden = hiddenSet()
   local mons = {}
   for _, name in ipairs(peripheral.getNames()) do
     local isMon = peripheral.hasType and peripheral.hasType(name, "monitor") or peripheral.getType(name) == "monitor"
@@ -589,14 +655,15 @@ local function rescan()
     end
     d.name, d.dev, d.isTerm, d.role, d.w, d.h = name, dev, isTerm, role, w, h
     d.color = dev.isColour()
-    d.layout = computeLayout(w, h, role, d.color)
+    d.showList = not hidden[name]
+    d.layout = computeLayout(w, h, role, d.color, d.showList)
     displays[#displays + 1] = d
     displayByName[name] = d
   end
 
   add("term", term.native(), true, "full", nil)
   for _, m in ipairs(mons) do
-    add(m.name, m.dev, false, m.role, chooseScale(m.bw, m.bh, m.role))
+    add(m.name, m.dev, false, m.role, chooseScale(m.bw, m.bh, m.role, not hidden[m.name]))
   end
   os.queueEvent("ytp_art")
   os.queueEvent("ytp_ctl")
@@ -663,7 +730,7 @@ local function centerX(r, len) return r.x + math.max(0, math.floor((r.w - len) /
 local function drawArt(d, r)
   local t = d.win
   local a = d.art
-  if a then
+  if a and a.w <= r.w and a.h <= r.h then -- old cover of another size is not drawn while the new one loads
     local ox = r.x + math.floor((r.w - a.w) / 2)
     local oy = r.y + math.floor((r.h - a.h) / 2)
     for i, row in ipairs(a.rows) do
@@ -684,8 +751,17 @@ local function drawHeader(d, r)
   local right = string.format(" Vol %d%% ", math.floor(S.volume * 100 + 0.5))
   if #speakers == 0 then right = " No speaker!" .. right end
   put(t, r.x + r.w - #right, r.y, right, #speakers == 0 and ACC or DIM, PANEL)
+  local used = #right
+  if d.layout.canToggle then
+    -- show/hide the queue (hidden = fullscreen player)
+    local lbl = d.showList and " Queue \31 " or " Queue \30 "
+    local bx = r.x + r.w - used - #lbl - 1
+    put(t, bx, r.y, lbl, FG, d.showList and ACC or BG)
+    hit(d, bx, r.y, #lbl, 1, function() toggleQueue(d) end)
+    used = used + #lbl + 1
+  end
   if S.status then
-    local room = r.w - 14 - #right - 2
+    local room = r.w - 14 - used - 2
     if room > 4 then
       local s = trunc(S.status, room)
       put(t, r.x + 14 + math.floor((room - #s) / 2), r.y, s, S.err and ACC or FG, PANEL)
