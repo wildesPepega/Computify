@@ -334,9 +334,15 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
                     }
                     Some("code_result") => {
                         // the computer refused (not nearby, not whitelisted, chat failed): drop the code
-                        if v.get("ok").and_then(Value::as_bool) != Some(true) {
-                            let req = v.get("req").and_then(Value::as_u64).unwrap_or(0);
-                            s.web.codes.lock().unwrap().retain(|c| !(c.cid == cid && c.req == req));
+                        let req = v.get("req").and_then(Value::as_u64).unwrap_or(0);
+                        let why: String = v.get("msg").and_then(Value::as_str).unwrap_or("?").chars().take(200).collect();
+                        let mut codes = s.web.codes.lock().unwrap();
+                        let player = codes.iter().find(|c| c.cid == cid && c.req == req).map(|c| c.player.clone()).unwrap_or_default();
+                        if v.get("ok").and_then(Value::as_bool) == Some(true) {
+                            eprintln!("[web] {label}: login code sent to {player}");
+                        } else {
+                            codes.retain(|c| !(c.cid == cid && c.req == req));
+                            eprintln!("[web] {label}: login code for {player} not delivered: {why}");
                         }
                     }
                     Some("revoke_all") => {

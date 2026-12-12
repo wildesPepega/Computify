@@ -5,6 +5,7 @@
   Usage:     ytplayer [server-url] [key]
              (values are saved, afterwards just run "ytplayer")
              ytplayer setup      stereo: assign speakers to left / right / both
+             ytplayer webtest <name>   check Player Detector + Chat Box for web logins
   Options:   set ytplayer.scale 0.5        fixed text scale for monitors (default: auto)
              set ytplayer.roles monitor_0=now,monitor_1=list
                                           roles: full | now | list | art
@@ -71,6 +72,41 @@ if args[1] == "setup" then
   settings.set("ytplayer.speakers", table.concat(parts, ","))
   settings.save()
   print("Saved: " .. table.concat(parts, ", "))
+  return
+end
+
+-- web login diagnostics: ytplayer webtest <minecraft name>
+if args[1] == "webtest" then
+  local name = args[2] or ""
+  if name == "" then error("Usage: ytplayer webtest <minecraft name>", 0) end
+  local range = tonumber(settings.get("ytplayer.webrange")) or 16
+  print("Peripherals:")
+  for _, n in ipairs(peripheral.getNames()) do print("  " .. n .. " (" .. table.concat({ peripheral.getType(n) }, ", ") .. ")") end
+  local function find(...)
+    for _, t in ipairs({ ... }) do
+      local p = peripheral.find(t)
+      if p then return p, t end
+    end
+  end
+  local det, dt = find("player_detector", "playerDetector")
+  print("Player Detector: " .. (dt or "NOT FOUND"))
+  if det then
+    print("  methods: " .. table.concat(peripheral.getMethods(peripheral.getName(det)) or {}, " "))
+    local ok, r1, r2 = pcall(det.isPlayerInRange, range, name)
+    print("  isPlayerInRange(" .. range .. ", " .. name .. "): ok=" .. tostring(ok) .. " result=" .. tostring(r1) .. " " .. tostring(r2))
+    local ok2, list = pcall(det.getPlayersInRange, range)
+    print("  getPlayersInRange(" .. range .. "): ok=" .. tostring(ok2) .. " " .. (type(list) == "table" and textutils.serialise(list, { compact = true }) or tostring(list)))
+  end
+  local box, bt = find("chat_box", "chatBox")
+  print("Chat Box: " .. (bt or "NOT FOUND"))
+  if box then
+    print("  methods: " .. table.concat(peripheral.getMethods(peripheral.getName(box)) or {}, " "))
+    local ok, r1, r2 = pcall(box.sendMessageToPlayer, "cctyt test message", name, "cctyt")
+    print("  sendMessageToPlayer -> ok=" .. tostring(ok) .. " result=" .. tostring(r1) .. " " .. tostring(r2))
+  end
+  local wl = settings.get("ytplayer.webusers") or ""
+  print("Whitelist (ytplayer.webusers): " .. (wl ~= "" and wl or "(everyone)"))
+  print("Web connection enabled: " .. tostring(settings.get("ytplayer.web") ~= false))
   return
 end
 
@@ -1786,8 +1822,14 @@ local function controlLoop()
             if not ok then setStatus("Web command failed: " .. tostring(e), true) end
             timer = os.startTimer(0.1) -- report the new state quickly
           elseif type(m) == "table" and m.type == "login" and type(m.player) == "string" then
-            local ok, why = deliverCode(m.player, tostring(m.code))
-            pcall(ws.send, textutils.serialiseJSON({ type = "code_result", req = m.req, ok = ok, msg = why }))
+            local okc, ok, why = pcall(deliverCode, m.player, tostring(m.code))
+            if not okc then ok, why = false, "error: " .. tostring(ok) end
+            if ok then
+              setStatus("Web login code sent to " .. toCC(m.player))
+            else
+              setStatus("Web login " .. toCC(m.player) .. ": " .. tostring(why), true, 15)
+            end
+            pcall(ws.send, textutils.serialiseJSON({ type = "code_result", req = m.req, ok = ok == true, msg = why }))
           end
         elseif ev[1] == "websocket_closed" and ev[2] == url then
           break
