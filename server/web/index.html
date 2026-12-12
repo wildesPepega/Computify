@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>cctyt</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>cctyt</h1>
+  <span id="who"></span>
+  <button id="logout" class="ghost" hidden>Sign out</button>
+</header>
+
+<main id="login" hidden>
+  <section class="card narrow">
+    <h2>Sign in</h2>
+    <p class="muted">Stand near a player computer in Minecraft. You get a one-time code in the chat that only you can see.</p>
+    <form id="f-name">
+      <label for="player">Minecraft name</label>
+      <input id="player" autocomplete="username" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" required>
+      <button type="submit">Send code</button>
+    </form>
+    <form id="f-code" hidden>
+      <label for="code">Code from the chat</label>
+      <input id="code" autocomplete="one-time-code" maxlength="9" placeholder="ABCD-EFGH" required>
+      <button type="submit">Sign in</button>
+      <button type="button" id="back" class="ghost">Other name</button>
+    </form>
+    <p id="login-msg" class="msg"></p>
+  </section>
+</main>
+
+<main id="app" hidden>
+  <section class="card now">
+    <img id="cover" alt="">
+    <div class="meta">
+      <div id="title">Nothing playing</div>
+      <div id="author" class="muted"></div>
+      <div class="bar"><span id="pos">0:00</span><div id="progress"><div id="fill"></div></div><span id="dur">0:00</span></div>
+      <div class="controls">
+        <button data-cmd="prev" title="Previous">|&#9664;</button>
+        <button data-cmd="toggle" id="play" title="Play/Pause">&#9654;</button>
+        <button data-cmd="next" title="Next">&#9654;|</button>
+        <label class="vol">Vol <input id="volume" type="range" min="0" max="300" step="10"> <span id="volv"></span></label>
+      </div>
+      <div class="toggles">
+        <button data-set="loop" id="t-loop">Repeat: off</button>
+        <button data-set="shuffle" id="t-shuffle">Shuffle</button>
+        <button data-set="autoplay" id="t-autoplay">Autoplay</button>
+        <button data-set="sponsorblock" id="t-sponsorblock">SponsorBlock</button>
+        <button data-set="video" id="t-video">Video</button>
+        <button data-set="spatial" id="t-spatial">3D sound</button>
+      </div>
+      <p id="offline" class="msg" hidden>The player computer is offline.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <form id="f-search" class="row">
+      <input id="q" placeholder="Search or paste a YouTube link / playlist" autocomplete="off">
+      <button type="submit">Search</button>
+    </form>
+    <p id="search-msg" class="msg"></p>
+    <ol id="results" class="list"></ol>
+  </section>
+
+  <section class="card">
+    <div class="row between"><h2>Queue <span id="qcount" class="muted"></span></h2><button data-cmd="clear" class="ghost">Clear</button></div>
+    <ol id="queue" class="list"></ol>
+  </section>
+</main>
+</body>
+</html>

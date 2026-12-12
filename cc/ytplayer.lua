@@ -30,6 +30,9 @@ settings.define("ytplayer.sbcats", { description = "SponsorBlock categories", ty
 settings.define("ytplayer.autoplay", { description = "Continue with related tracks when the queue ends", type = "boolean", default = true })
 settings.define("ytplayer.autoupdate", { description = "Update this program from the server on start", type = "boolean", default = true })
 settings.define("ytplayer.speakers", { description = "Stereo roles, e.g. speaker_0=left,speaker_1=right (ytplayer setup)", type = "string", default = "" })
+settings.define("ytplayer.web", { description = "Connect to the web dashboard (remote control)", type = "boolean", default = true })
+settings.define("ytplayer.webusers", { description = "Minecraft names allowed to sign in on the web (empty = everyone nearby)", type = "string", default = "" })
+settings.define("ytplayer.webrange", { description = "Player Detector range for web logins (blocks)", type = "number", default = 16 })
 settings.define("ytplayer.hidequeue", { description = "Displays with a hidden queue (set via the Queue button)", type = "string", default = "" })
 
 local args = { ... }
@@ -166,9 +169,9 @@ local function dirty()
 end
 
 local toCC
-local function setStatus(msg, isErr)
+local function setStatus(msg, isErr, secs)
   msg = toCC(tostring(msg))
-  S.status, S.err, S.statusT = msg, isErr and msg or nil, os.clock()
+  S.status, S.err, S.statusT, S.statusDur = msg, isErr and msg or nil, os.clock(), secs or 5
   dirty()
 end
 
@@ -1404,6 +1407,16 @@ local function drawMenu(d)
     { "SponsorBlock", onoff(S.sponsorblock), toggleSB },
     { "Autoplay", onoff(S.autoplay), toggleAutoplay },
     { "Speakers", #speakers .. ", " .. stereo, function() setStatus("Stereo: run 'ytplayer setup' on the computer") end },
+    { "Web dashboard", S.webOnline and SERVER:gsub("^%a+://", "") or "offline", function()
+        setStatus("Open " .. SERVER .. " in a browser, sign in with your Minecraft name", false, 10)
+      end },
+    { "Web: sign out all", "", function()
+        if S.controlWs and pcall(S.controlWs.send, textutils.serialiseJSON({ type = "revoke_all" })) then
+          setStatus("All web sessions signed out")
+        else
+          setStatus("Web dashboard not connected", true)
+        end
+      end },
     { "Version", VERSION, function() end },
     { "Close", "", function() d.menu = nil; dirty() end },
   }
@@ -1574,6 +1587,170 @@ local function videoLoop()
   end
 end
 
+-- --------------------------------------------------------- Web control ----
+-- Permanent connection to the server: pushes the player state to the web dashboard and
+-- executes its commands. Web logins: the server sends a one-time code, this computer
+-- delivers it privately via the Chat Box to the player (if allowed and nearby).
+local function identity()
+  local cid, secret = settings.get("ytplayer.cid"), settings.get("ytplayer.secret")
+  if type(cid) ~= "string" or #cid < 8 or type(secret) ~= "string" or #secret < 16 then
+    local function rnd(n)
+      local t = {}
+      for i = 1, n do t[i] = string.format("%x", math.random(0, 15)) end
+      return table.concat(t)
+    end
+    math.randomseed(os.epoch("utc") + os.getComputerID() * 7919 + math.floor(os.clock() * 1000))
+    cid = string.format("%x", os.getComputerID()) .. rnd(16)
+    secret = rnd(48)
+    settings.set("ytplayer.cid", cid)
+    settings.set("ytplayer.secret", secret)
+    settings.save()
+  end
+  return cid, secret
+end
+
+local function webAllowed(name)
+  local list = settings.get("ytplayer.webusers") or ""
+  if not list:find("%S") then return true end
+  for n in list:gmatch("[^,%s]+") do
+    if n:lower() == name:lower() then return true end
+  end
+  return false
+end
+
+-- returns ok, reason
+local function deliverCode(player, code)
+  if not webAllowed(player) then return false, "not whitelisted" end
+  local det = peripheral.find("playerDetector")
+  if det then
+    local range = tonumber(settings.get("ytplayer.webrange")) or 16
+    local ok, near = pcall(det.isPlayerInRange, range, player)
+    if not ok or not near then return false, "not nearby" end
+  end
+  local box = peripheral.find("chatBox")
+  local label = os.getComputerLabel() or ("Computer " .. os.getComputerID())
+  if box then
+    local text = "Web login code for " .. label .. ": " .. code .. " (5 min). Ignore it if you did not request it."
+    local ok, res = pcall(box.sendMessageToPlayer, text, player, "cctyt")
+    if ok and res then return true end
+    return false, "chat box: " .. tostring(res)
+  end
+  if not det then return false, "no chat box / player detector" end
+  -- no chat box: the player is nearby, show the code on the screens for a minute
+  setStatus("Web login " .. player .. ": " .. code, false, 60)
+  return true
+end
+
+local function webState()
+  return textutils.serialiseJSON({
+    type = "state", playing = S.playing, pos = curPos(), dur = S.dur, idx = S.idx,
+    volume = S.volume, loop = S.loop, shuffle = S.shuffle, autoplay = S.autoplay,
+    sponsorblock = S.sponsorblock, video = S.video, spatial = S.spatial, buffering = S.buffering,
+  })
+end
+
+local function webQueue()
+  local q = {}
+  for i, t in ipairs(S.queue) do
+    q[i] = { id = t.id, title = t.title, author = t.author, duration = t.duration }
+  end
+  return textutils.serialiseJSON({ type = "queue", queue = q })
+end
+
+local function setFlag(key, value)
+  local cur = S[key]
+  if key == "loop" then S.loop = value; dirty(); return end
+  if cur == value then return end
+  if key == "shuffle" then S.shuffle = value; dirty()
+  elseif key == "autoplay" then toggleAutoplay()
+  elseif key == "sponsorblock" then toggleSB()
+  elseif key == "video" then toggleVideo()
+  elseif key == "spatial" then toggleSpatial() end
+end
+
+local function webCommand(m)
+  local c, by = m.cmd, toCC(tostring(m.by or "web"))
+  if c == "toggle" then togglePlay()
+  elseif c == "next" then nextTrack(false)
+  elseif c == "prev" then prevTrack()
+  elseif c == "clear" then clearQueue()
+  elseif c == "seek" and tonumber(m.pos) then seek(tonumber(m.pos))
+  elseif c == "volume" and tonumber(m.value) then setVolume(tonumber(m.value))
+  elseif c == "set" then setFlag(m.key, m.value)
+  elseif (c == "jump" or c == "remove") and tonumber(m.index) then
+    local i = tonumber(m.index)
+    if S.queue[i] and S.queue[i].id == m.id then -- the queue may have changed meanwhile
+      if c == "jump" then playIndex(i) else removeAt(i) end
+    end
+  elseif c == "add" and type(m.tracks) == "table" then
+    local list = cleanTracks(m.tracks)
+    if #list == 0 then return end
+    if m.mode == "now" or m.mode == "next" then
+      for k = #list, 1, -1 do table.insert(S.queue, S.idx + 1, list[k]) end
+      if m.mode == "now" or S.idx == 0 or S.ended then playIndex(S.idx + 1) else dirty() end
+    else
+      addTracks(list, false)
+    end
+    setStatus(by .. " added " .. (#list == 1 and trunc(list[1].title, 30) or (#list .. " tracks")))
+    return
+  else
+    return
+  end
+  if c ~= "volume" and c ~= "seek" then setStatus("Web: " .. by .. " - " .. c) end
+end
+
+local function controlLoop()
+  if settings.get("ytplayer.web") == false then
+    while true do os.pullEvent("ytp_never") end
+  end
+  local cid, secret = identity()
+  local label = os.getComputerLabel() or ("Computer " .. os.getComputerID())
+  local backoff = 2
+  while true do
+    local url = WS_SERVER .. "/api/control" .. query({ cid = cid, secret = secret, label = label })
+    local ws = http.websocket(url)
+    if ws then
+      backoff = 2
+      S.controlWs, S.webOnline = ws, true
+      local lastState, lastSent, lastQueue = nil, 0, nil
+      local timer = os.startTimer(0)
+      while true do
+        local ev = { os.pullEvent() }
+        if ev[1] == "websocket_message" and ev[2] == url then
+          local m = textutils.unserialiseJSON(ev[3])
+          if type(m) == "table" and m.type == "cmd" then
+            local ok, e = pcall(webCommand, m)
+            if not ok then setStatus("Web command failed: " .. tostring(e), true) end
+            timer = os.startTimer(0.1) -- report the new state quickly
+          elseif type(m) == "table" and m.type == "login" and type(m.player) == "string" then
+            local ok, why = deliverCode(m.player, tostring(m.code))
+            pcall(ws.send, textutils.serialiseJSON({ type = "code_result", req = m.req, ok = ok, msg = why }))
+          end
+        elseif ev[1] == "websocket_closed" and ev[2] == url then
+          break
+        elseif ev[1] == "timer" and ev[2] == timer then
+          timer = os.startTimer(1)
+          local q = webQueue()
+          local st = webState()
+          local now = os.epoch("utc")
+          local ok = true
+          if q ~= lastQueue then ok = pcall(ws.send, q); lastQueue = q end
+          -- position changes every second while playing; otherwise only on change / every 10 s
+          if ok and (st ~= lastState or now - lastSent > 10000) then
+            ok = pcall(ws.send, st)
+            lastState, lastSent = st, now
+          end
+          if not ok then break end
+        end
+      end
+      pcall(ws.close)
+      S.controlWs, S.webOnline = nil, false
+    end
+    sleep(backoff)
+    backoff = math.min(backoff * 2, 60)
+  end
+end
+
 -- ----------------------------------------------------------- Input ----------
 local function touch(name, x, y)
   local d = displayByName[name]
@@ -1604,7 +1781,7 @@ local function mainLoop()
       return
     elseif e == "timer" and ev[2] == tick then
       tick = os.startTimer(0.5)
-      if S.status and os.clock() - S.statusT > 5 then S.status, S.err = nil, nil; needRedraw = true end
+      if S.status and os.clock() - S.statusT > (S.statusDur or 5) then S.status, S.err = nil, nil; needRedraw = true end
       if S.playing then needRedraw = true end
     elseif e == "monitor_touch" then
       touch(ev[2], ev[3], ev[4])
@@ -1670,7 +1847,7 @@ math.randomseed(os.epoch("utc"))
 term.setCursorBlink(false)
 rescan()
 
-local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop)
+local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop, controlLoop)
 restore()
 if not ok and err ~= "Terminated" then printError(err) end
 print("YT-Player stopped.")

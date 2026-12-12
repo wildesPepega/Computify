@@ -39,6 +39,21 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Autoplay** (on by default, `Auto` button): when the last track of the queue starts, related tracks from YouTube's mix are appended.
 
+## Web dashboard
+
+Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser: now playing, progress/seek, volume, all toggles, search, links/playlists and the queue, for the player computer you signed in to.
+
+**Sign-in without passwords** (needs [Advanced Peripherals](https://www.curseforge.com/minecraft/mc-mods/advanced-peripherals)):
+
+1. Enter your Minecraft name and press *Send code*.
+2. Every online player computer gets its own one-time code from the server. A computer only passes it on if the name is allowed (`ytplayer.webusers`, empty = everyone) and its **Player Detector** sees you within `ytplayer.webrange` blocks (default 16).
+3. The **Chat Box** sends the code privately to you (`sendMessageToPlayer`), nobody else sees it. Without a Chat Box the code is shown on the computer's screens for a minute (anyone looking at the screen can read it).
+4. Enter the code. You stay signed in for 30 days, bound to that computer.
+
+Security: codes are random (40 bit), valid for 5 minutes and one use, with 5 attempts. Login requests and code attempts are rate-limited per IP and per name. The server stores only SHA-256 hashes of codes and session tokens (`web.json`, mode 600). The cookie is `HttpOnly` and `SameSite=Strict`, and every state-changing request needs a custom header (CSRF). The page has a strict Content-Security-Policy. The dashboard only forwards a fixed set of commands with checked values, never code. *Web: sign out all* in the options menu ends every session of that computer. The page always gives the same answer whether or not you are near a computer, so it does not reveal where players are.
+
+**Use HTTPS** when the dashboard is reachable from the internet: over plain HTTP (the Pterodactyl default) the session cookie can be read on the network. Put a reverse proxy with TLS in front (it should send `X-Forwarded-Proto: https`, then the cookie gets `Secure`). Set `CCYT_TRUST_PROXY=1` only behind your own proxy, so rate limits use the real client IP. `CCYT_WEB=0` turns the dashboard off. The dashboard does not need `CCYT_TOKEN`; the player computers do.
+
 ## Server
 
 ### Pterodactyl
@@ -146,6 +161,9 @@ set ytplayer.sbcats sponsor,music_offtopic         -- SponsorBlock categories (s
 set ytplayer.autoplay false                        -- stop when the queue ends instead of playing related tracks
 set ytplayer.autoupdate false                      -- don't update the client from the server on start
 set ytplayer.speakers speaker_0=left,speaker_1=right  -- stereo roles (normally via "ytplayer setup")
+set ytplayer.web false                             -- no web dashboard connection
+set ytplayer.webusers Steve,Alex                   -- only these names may sign in on the web
+set ytplayer.webrange 8                            -- Player Detector range for web sign-in
 ```
 
 Most of these can also be changed in-game in the options menu (`...` button).

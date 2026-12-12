@@ -10,6 +10,8 @@
 //!   GET /api/prefetch?id=..&video=0&sb=..  -> starts resolving/caching a track in the background
 //!   WS  /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..   (see audio.rs)
 //!   WS  /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5&sb=..   (see video.rs)
+//!   WS  /api/control?cid=..&secret=..&label=..  (CC client <-> web dashboard, see web.rs)
+//!   GET /                                  -> web dashboard (login via in-game chat code)
 //!   GET /ytplayer.lua                      -> CC client with the server URL pre-filled (no key)
 
 mod audio;
@@ -20,6 +22,7 @@ mod link;
 mod self_update;
 mod sponsorblock;
 mod video;
+mod web;
 mod ytdlp;
 mod ytdlp_update;
 
@@ -27,7 +30,7 @@ use axum::{
     extract::{Query, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use image::DynamicImage;
@@ -54,6 +57,11 @@ pub struct Config {
     /// CCYT_AUTOUPDATE (egg: AUTO_UPDATE): update the server binary from GitHub releases
     pub autoupdate: bool,
     pub update_repo: String,
+    /// CCYT_WEB=0 disables the dashboard; CCYT_WEB_FILE stores sessions; CCYT_TRUST_PROXY=1
+    /// takes the client IP from X-Forwarded-For (only behind your own reverse proxy)
+    pub web: bool,
+    pub web_file: String,
+    pub trust_proxy: bool,
 }
 
 fn find_in_path(bin: &str) -> Option<std::path::PathBuf> {
@@ -123,6 +131,9 @@ impl Config {
                 Some(v) => matches!(v, "1" | "true" | "yes"),
                 None => env("P_SERVER_UUID").is_some(),
             } && env("BUILD_FROM_SOURCE").as_deref() != Some("1"),
+            web: env("CCYT_WEB").as_deref() != Some("0"),
+            web_file: env("CCYT_WEB_FILE").unwrap_or_else(|| "web.json".into()),
+            trust_proxy: matches!(env("CCYT_TRUST_PROXY").as_deref(), Some("1" | "true" | "yes")),
             update_repo: env("CCYT_UPDATE_REPO").unwrap_or_else(|| "wildesPepega/cctyt".into()),
             ytdlp_args: env("CCYT_YTDLP_ARGS")
                 .map(|s| s.split_whitespace().map(String::from).collect())
@@ -143,6 +154,7 @@ pub struct AppState {
     pub sb: sponsorblock::SponsorBlock,
     /// active audio/video streams (auto-update waits for 0)
     pub active: Arc<std::sync::atomic::AtomicUsize>,
+    pub web: web::Web,
 }
 
 // ------------------------------------------------------------------ Errors --
@@ -430,6 +442,7 @@ async fn main() {
         cache: cache::MediaCache::new(cfg.cache_dir.clone().into(), cfg.cache_mb),
         sb: sponsorblock::SponsorBlock::new(),
         active: Default::default(),
+        web: web::Web::new(cfg.web_file.clone().into(), cfg.trust_proxy),
     });
     if cfg.autoupdate {
         self_update::spawn_periodic(cfg.update_repo.clone(), state.active.clone());
@@ -449,7 +462,21 @@ async fn main() {
         .route("/api/video", get(video_stream))
         .route("/api/related", get(related))
         .route("/api/prefetch", get(prefetch))
-        .with_state(state);
+        .route("/api/control", get(web::control));
+    let app = if cfg.web {
+        app.route("/", get(web::index))
+            .route("/app.js", get(web::app_js))
+            .route("/app.css", get(web::app_css))
+            .route("/api/web/login", post(web::login))
+            .route("/api/web/verify", post(web::verify))
+            .route("/api/web/logout", post(web::logout))
+            .route("/api/web/state", get(web::state))
+            .route("/api/web/search", get(web::search))
+            .route("/api/web/cmd", post(web::cmd))
+    } else {
+        app
+    };
+    let app = app.with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await.expect("failed to bind");
     println!(
@@ -462,5 +489,7 @@ async fn main() {
         if cfg.audio_filter.contains("soxr") { "soxr" } else { "swr" },
         cache_info
     );
-    axum::serve(listener, app).await.expect("server");
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .await
+        .expect("server");
 }
