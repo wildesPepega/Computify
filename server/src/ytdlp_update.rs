@@ -22,14 +22,15 @@ pub fn exe_path(dir: &Path) -> PathBuf {
     dir.join(exe_name())
 }
 
-/// Latest release tag, read from the redirect of /releases/latest (no API rate limit).
-async fn latest_tag() -> Result<String> {
+/// Latest release tag of a GitHub repo ("owner/name"), read from the redirect of
+/// /releases/latest (no API rate limit).
+pub async fn github_latest_tag(repo: &str) -> Result<String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .user_agent("ccyt-server")
         .build()?;
-    let resp = client.head("https://github.com/yt-dlp/yt-dlp/releases/latest").send().await?;
+    let resp = client.head(format!("https://github.com/{repo}/releases/latest")).send().await?;
     let loc = resp
         .headers()
         .get("location")
@@ -45,7 +46,7 @@ async fn latest_tag() -> Result<String> {
 /// Installs or updates yt-dlp in `dir`. Returns the installed tag if something changed.
 pub async fn ensure(dir: &Path) -> Result<Option<String>> {
     let current = std::fs::read_to_string(dir.join(".version")).unwrap_or_default();
-    let latest = latest_tag().await.context("checking the latest yt-dlp release")?;
+    let latest = github_latest_tag("yt-dlp/yt-dlp").await.context("checking the latest yt-dlp release")?;
     if current.trim() == latest && exe_path(dir).exists() {
         return Ok(None);
     }

@@ -49,6 +49,16 @@
             "field_type": "text"
         },
         {
+            "name": "Auto-update server",
+            "description": "Install new ccyt-server releases from GitHub automatically (on start and every 6 hours, only while nothing is playing).",
+            "env_variable": "AUTO_UPDATE",
+            "default_value": "1",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
             "name": "Cookies file",
             "description": "Path to a cookies.txt (Netscape format) if YouTube says 'Sign in to confirm you're not a bot'. E.g. cookies.txt",
             "env_variable": "CCYT_COOKIES",
@@ -116,6 +126,16 @@
             "user_viewable": true,
             "user_editable": false,
             "rules": "nullable|string|max:128",
+            "field_type": "text"
+        },
+        {
+            "name": "Cache size (MB)",
+            "description": "Disk cache for songs/videos (faster start, instant seeking). 0 = off.",
+            "env_variable": "CCYT_CACHE_MB",
+            "default_value": "2048",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:0|max:100000",
             "field_type": "text"
         }
     ]

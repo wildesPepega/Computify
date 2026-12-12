@@ -1,17 +1,21 @@
-//! Audio streaming: yt-dlp URL -> ffmpeg -> 48 kHz mono 8-bit PCM -> WebSocket (pull protocol).
+//! Audio streaming: cached file or yt-dlp URL -> ffmpeg -> 48 kHz 8-bit PCM -> WebSocket (pull protocol).
 //!
 //! Why PCM instead of DFPWM: `speaker.playAudio` encodes to DFPWM internally.
 //! If the server sent DFPWM, the audio would be lossy-encoded twice
 //! (DFPWM -> Lua decoder with low-pass -> DFPWM). With PCM there is exactly one encode.
 //!
-//! Protocol (WebSocket /api/stream?id=..&start=..&chunk=..):
-//!   Server -> Text   {"type":"meta","rate":48000,"chunk":N,"start":s,"duration":d}
+//! Protocol (WebSocket /api/stream?id=..&start=..&chunk=..&ch=1&sb=sponsor,music_offtopic):
+//!   Server -> Text   {"type":"meta","rate":48000,"chunk":N,"ch":C,"start":s,"duration":d,"skips":[[a,b]..]}
 //!   Client -> Text   "n"                       (request next block)
-//!   Server -> Binary N Bytes u8-PCM             (sample = byte - 128)
+//!   Server -> Binary C planes of N bytes u8-PCM (sample = byte - 128)
+//!                    ch=1: mono | ch=2: left, right | ch=3: left, right, mono
 //!   Server -> Text   {"type":"eof"} | {"type":"error","msg":".."}
+//! `skips` (SponsorBlock, absolute seconds) are already cut out of the audio; the client
+//! uses them to map played time to the position in the video.
 
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
+use std::time::Duration;
 use serde_json::json;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -19,6 +23,8 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
+use crate::cache::Kind;
+use crate::self_update::ActiveGuard;
 use crate::AppState;
 
 pub const RATE: u32 = 48_000;
@@ -52,55 +58,142 @@ pub fn detect_filter(ffmpeg: &str) -> &'static str {
     }
 }
 
-fn spawn_ffmpeg(state: &AppState, url: &str, headers: &[(String, String)], start: f64) -> Result<Child> {
-    let mut cmd = Command::new(&state.cfg.ffmpeg);
+/// Input for ffmpeg: a cached file or the stream URL (+ HTTP headers).
+pub struct Source {
+    pub input: String,
+    pub headers: Vec<(String, String)>,
+    pub duration: Option<f64>,
+    pub cached: bool,
+}
+
+/// Cached file if available, else the URL from yt-dlp (and the file is cached in the background).
+pub async fn open_source(state: &Arc<AppState>, id: &str, kind: Kind, fresh: bool) -> Result<Source> {
+    if let Some(cache) = &state.cache {
+        if let Some((p, duration)) = cache.get(kind, id) {
+            if !fresh {
+                return Ok(Source { input: p.to_string_lossy().into_owned(), headers: vec![], duration, cached: true });
+            }
+            cache.remove(kind, id); // a cached file failed: drop it
+        }
+    }
+    let si = state.yt.stream_info(id, fresh, kind == Kind::Video).await?;
+    if let Some(cache) = &state.cache {
+        cache.spawn_download(kind, id, si.clone());
+    }
+    Ok(Source { input: si.url, headers: si.headers, duration: si.duration, cached: false })
+}
+
+/// Common ffmpeg input arguments (network options only for URLs).
+pub fn input_args(cmd: &mut Command, src: &Source, start: f64) {
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-    cmd.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]);
-    if !headers.is_empty() {
-        let h: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-        cmd.arg("-headers").arg(h);
+    if !src.cached {
+        cmd.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]);
+        if !src.headers.is_empty() {
+            let h: String = src.headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+            cmd.arg("-headers").arg(h);
+        }
     }
     if start > 0.0 {
         cmd.arg("-ss").arg(format!("{start:.3}"));
     }
-    cmd.arg("-i").arg(url);
-    cmd.args(["-vn", "-af", &state.cfg.audio_filter]);
-    cmd.args(["-ac", "1", "-ar", &RATE.to_string(), "-c:a", "pcm_u8", "-f", "u8", "pipe:1"]);
+    cmd.arg("-i").arg(&src.input);
+}
+
+fn spawn_ffmpeg(state: &AppState, src: &Source, start: f64, stereo: bool, keep: Option<&str>) -> Result<Child> {
+    let mut cmd = Command::new(&state.cfg.ffmpeg);
+    input_args(&mut cmd, src, start);
+    let mut af = String::new();
+    if let Some(k) = keep {
+        af.push_str(&format!("aselect='{k}',asetpts=N/SR/TB,"));
+    }
+    if stereo {
+        af.push_str(&state.cfg.audio_filter.replace("ochl=mono", "ochl=stereo"));
+    } else {
+        af.push_str(&state.cfg.audio_filter);
+    }
+    cmd.args(["-vn", "-af", &af]);
+    cmd.args(["-ac", if stereo { "2" } else { "1" }, "-ar", &RATE.to_string(), "-c:a", "pcm_u8", "-f", "u8", "pipe:1"]);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     Ok(cmd.spawn()?)
 }
 
-async fn send_json(ws: &mut WebSocket, v: serde_json::Value) -> bool {
+pub async fn send_json(ws: &mut WebSocket, v: serde_json::Value) -> bool {
     ws.send(Message::Text(v.to_string().into())).await.is_ok()
 }
 
-pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, id: String, start: f64, chunk: usize) {
-    // Two attempts: the second one resolves the stream URL again (expired/403).
+/// Waits briefly whether ffmpeg fails right away (HTTP 403, broken file). Err = stderr.
+pub async fn early_fail(c: &mut Child, cached: bool) -> Option<String> {
+    tokio::time::sleep(Duration::from_millis(if cached { 40 } else { 150 })).await;
+    if let Ok(Some(_)) = c.try_wait() {
+        let mut err = String::new();
+        if let Some(mut e) = c.stderr.take() {
+            let _ = e.read_to_string(&mut err).await;
+        }
+        return Some(format!("ffmpeg: {}", err.lines().last().unwrap_or("").trim()));
+    }
+    None
+}
+
+pub struct StreamParams {
+    pub id: String,
+    pub start: f64,
+    pub chunk: usize,
+    /// 1 = mono, 2 = left + right, 3 = left + right + mono
+    pub ch: usize,
+    pub sb: Vec<&'static str>,
+}
+
+/// Splits interleaved stereo into planes: [L..][R..] (+ [M..] for ch = 3).
+fn planes(inter: &[u8], ch: usize) -> Vec<u8> {
+    let n = inter.len() / 2;
+    let mut out = vec![0u8; n * ch];
+    for i in 0..n {
+        let (l, r) = (inter[2 * i], inter[2 * i + 1]);
+        out[i] = l;
+        out[n + i] = r;
+        if ch == 3 {
+            out[2 * n + i] = ((l as u16 + r as u16 + 1) / 2) as u8;
+        }
+    }
+    out
+}
+
+pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: StreamParams) {
+    let _active = ActiveGuard::new(&state.active);
+    let id = p.id.clone();
+    let stereo = p.ch >= 2;
+    // Two attempts: the second one drops a cached file / resolves the stream URL again (expired/403).
     let mut child = None;
     let mut duration = None;
+    let mut skips = Vec::new();
     let mut last_err = String::new();
+    let mut cached = false;
     for attempt in 0..2 {
-        let si = match state.yt.stream_info(&id, attempt > 0, false).await {
-            Ok(si) => si,
+        let (src, segs) = tokio::join!(
+            open_source(&state, &id, Kind::Audio, attempt > 0),
+            state.sb.segments(&id, &p.sb, None)
+        );
+        let src = match src {
+            Ok(s) => s,
             Err(e) => {
                 last_err = e.to_string();
                 continue;
             }
         };
-        duration = si.duration;
-        match spawn_ffmpeg(&state, &si.url, &si.headers, start) {
+        duration = src.duration;
+        skips = segs;
+        if let Some(d) = duration {
+            skips.retain(|(a, _)| *a < d - 1.0);
+        }
+        let keep = crate::sponsorblock::keep_expr(&skips, p.start);
+        match spawn_ffmpeg(&state, &src, p.start, stereo, keep.as_deref()) {
             Ok(mut c) => {
-                // briefly check whether ffmpeg fails immediately (e.g. HTTP 403)
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                if let Ok(Some(_)) = c.try_wait() {
-                    let mut err = String::new();
-                    if let Some(mut e) = c.stderr.take() {
-                        let _ = e.read_to_string(&mut err).await;
-                    }
-                    last_err = format!("ffmpeg: {}", err.lines().last().unwrap_or("").trim());
+                if let Some(err) = early_fail(&mut c, src.cached).await {
+                    last_err = err;
                     state.yt.forget(&id);
                     continue;
                 }
+                cached = src.cached;
                 child = Some(c);
                 break;
             }
@@ -116,8 +209,16 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, id: String, start: 
         return;
     };
 
-    eprintln!("[stream {id}] start at {start:.1}s");
-    let meta = json!({"type": "meta", "rate": RATE, "chunk": chunk, "start": start, "duration": duration});
+    eprintln!(
+        "[stream {id}] start at {:.1}s{}{}{}",
+        p.start,
+        if cached { ", cached" } else { "" },
+        if stereo { ", stereo" } else { "" },
+        if skips.is_empty() { String::new() } else { format!(", {} SponsorBlock segment(s)", skips.len()) }
+    );
+    let skips_json: Vec<[f64; 2]> = skips.iter().filter(|(_, b)| *b > p.start).map(|(a, b)| [*a, *b]).collect();
+    let meta = json!({"type": "meta", "rate": RATE, "chunk": p.chunk, "ch": p.ch, "start": p.start,
+                      "duration": duration, "skips": skips_json});
     if !send_json(&mut ws, meta).await {
         return;
     }
@@ -125,19 +226,23 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, id: String, start: 
     // Reader task: buffers a few blocks ahead so "n" can be answered immediately.
     let mut stdout = child.stdout.take().expect("stdout piped");
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(6);
+    let (chunk, ch) = (p.chunk, p.ch);
+    let frame = if stereo { 2 } else { 1 };
     let reader = tokio::spawn(async move {
         loop {
-            let mut buf = vec![0u8; chunk];
+            let want = chunk * frame;
+            let mut buf = vec![0u8; want];
             let mut filled = 0;
-            while filled < chunk {
+            while filled < want {
                 match stdout.read(&mut buf[filled..]).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => filled += n,
                 }
             }
-            buf.truncate(filled);
-            let last = filled < chunk;
-            if !buf.is_empty() && tx.send(buf).await.is_err() {
+            let last = filled < want;
+            buf.truncate(filled - filled % frame);
+            let block = if stereo { planes(&buf, ch) } else { buf };
+            if !block.is_empty() && tx.send(block).await.is_err() {
                 return;
             }
             if last {
@@ -166,4 +271,14 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, id: String, start: 
     reader.abort();
     let _ = child.kill().await;
     eprintln!("[stream {id}] finished");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn planes() {
+        let inter = [10u8, 20, 30, 40, 0, 255];
+        assert_eq!(super::planes(&inter, 2), vec![10, 30, 0, 20, 40, 255]);
+        assert_eq!(super::planes(&inter, 3), vec![10, 30, 0, 20, 40, 255, 15, 35, 128]);
+    }
 }

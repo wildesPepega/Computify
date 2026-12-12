@@ -4,6 +4,7 @@
 
   Usage:     ytplayer [server-url] [key]
              (values are saved, afterwards just run "ytplayer")
+             ytplayer setup      stereo: assign speakers to left / right / both
   Options:   set ytplayer.scale 0.5        fixed text scale for monitors (default: auto)
              set ytplayer.roles monitor_0=now,monitor_1=list
                                           roles: full | now | list | art
@@ -12,6 +13,7 @@
 ]]
 
 local DEFAULT_SERVER = nil -- filled in automatically when downloaded from the server
+local VERSION = "dev"      -- filled in by the server (client auto-update)
 
 -- ------------------------------------------------------------ Settings -----
 settings.define("ytplayer.server", { description = "URL of the ccyt-server", type = "string" })
@@ -23,9 +25,52 @@ settings.define("ytplayer.video", { description = "Show the video on the largest
 settings.define("ytplayer.fps", { description = "Video frames per second (1..20, Minecraft runs 20 ticks/s)", type = "number", default = 20 })
 settings.define("ytplayer.spatial", { description = "Positional speaker sound (false = same loudness further away)", type = "boolean", default = true })
 settings.define("ytplayer.videooffset", { description = "Video delay in seconds vs. audio (+ = later)", type = "number", default = 0 })
+settings.define("ytplayer.sponsorblock", { description = "Skip SponsorBlock segments (sponsors, non-music parts)", type = "boolean", default = true })
+settings.define("ytplayer.sbcats", { description = "SponsorBlock categories", type = "string", default = "sponsor,selfpromo,interaction,music_offtopic" })
+settings.define("ytplayer.autoplay", { description = "Continue with related tracks when the queue ends", type = "boolean", default = true })
+settings.define("ytplayer.autoupdate", { description = "Update this program from the server on start", type = "boolean", default = true })
+settings.define("ytplayer.speakers", { description = "Stereo roles, e.g. speaker_0=left,speaker_1=right (ytplayer setup)", type = "string", default = "" })
 settings.define("ytplayer.hidequeue", { description = "Displays with a hidden queue (set via the Queue button)", type = "string", default = "" })
 
 local args = { ... }
+
+-- --------------------------------------------------------- Stereo setup ----
+local function parseSpeakerRoles()
+  local out = {}
+  for name, role in (settings.get("ytplayer.speakers") or ""):gmatch("([^,=%s]+)%s*=%s*(%a+)") do
+    if role == "left" or role == "right" or role == "both" then out[name] = role end
+  end
+  return out
+end
+
+if args[1] == "setup" then
+  local sp = { peripheral.find("speaker") }
+  if #sp == 0 then error("No speaker attached.", 0) end
+  local roles = parseSpeakerRoles()
+  print("Stereo setup. Each speaker plays a tone; stand where you listen and answer:")
+  print("  l = left, r = right, b = both (mono), Enter = play again")
+  local tone = {}
+  for i = 1, 24000 do tone[i] = math.floor(math.sin(i * 2 * math.pi * 523 / 48000) * 50 * math.min(1, (24000 - i) / 2400)) end
+  for _, s in ipairs(sp) do
+    local name = peripheral.getName(s)
+    while true do
+      pcall(s.stop)
+      s.playAudio(tone, 1)
+      write(name .. " (now " .. (roles[name] or "both") .. "): ")
+      local a = (read() or ""):lower()
+      local role = ({ l = "left", r = "right", b = "both" })[a]
+      if role then roles[name] = role; break end
+    end
+  end
+  local parts = {}
+  for name, role in pairs(roles) do parts[#parts + 1] = name .. "=" .. role end
+  table.sort(parts)
+  settings.set("ytplayer.speakers", table.concat(parts, ","))
+  settings.save()
+  print("Saved: " .. table.concat(parts, ", "))
+  return
+end
+
 if args[1] then settings.set("ytplayer.server", args[1]) end
 if args[2] then settings.set("ytplayer.key", args[2]) end
 if args[1] or args[2] then settings.save() end
@@ -53,6 +98,37 @@ if settings.get("ytplayer.server") ~= SERVER then
   settings.set("ytplayer.server", SERVER)
   settings.save()
 end
+-- --------------------------------------------------------- Self-update ----
+local function newer(a, b) -- version a > version b ("1.4.0")
+  local x, y = {}, {}
+  for n in tostring(a):gmatch("%d+") do x[#x + 1] = tonumber(n) end
+  for n in tostring(b):gmatch("%d+") do y[#y + 1] = tonumber(n) end
+  for i = 1, 3 do
+    if (x[i] or 0) ~= (y[i] or 0) then return (x[i] or 0) > (y[i] or 0) end
+  end
+  return false
+end
+
+if VERSION ~= "dev" and settings.get("ytplayer.autoupdate") ~= false and shell then
+  local h = http.get(SERVER .. "/api/health")
+  local info = h and textutils.unserialiseJSON(h.readAll() or "")
+  if h then h.close() end
+  if type(info) == "table" and newer(info.version, VERSION) then
+    print("Updating ytplayer " .. VERSION .. " -> " .. tostring(info.version) .. " ...")
+    local r = http.get(SERVER .. "/ytplayer.lua")
+    local code = r and r.readAll()
+    if r then r.close() end
+    if code and load(code, "ytplayer", "t") then
+      local path = shell.getRunningProgram()
+      local f = fs.open(path, "w")
+      f.write(code)
+      f.close()
+      return shell.run(path)
+    end
+    printError("Update failed, starting the old version.")
+  end
+end
+
 local WS_SERVER = SERVER:gsub("^http", "ws")
 local KEY = settings.get("ytplayer.key") or ""
 
@@ -72,6 +148,9 @@ local S = {
   loop = "off", shuffle = false,
   video = settings.get("ytplayer.video") ~= false,
   spatial = settings.get("ytplayer.spatial") ~= false,
+  sponsorblock = settings.get("ytplayer.sponsorblock") ~= false,
+  autoplay = settings.get("ytplayer.autoplay") ~= false,
+  skips = {}, -- SponsorBlock segments of the current stream (already cut out by the server)
   vfps = nil, -- measured video frame rate (shown in the header)
   results = {}, query = "", tab = "queue",
   gen = 0, buffering = false, status = nil, statusT = 0, err = nil,
@@ -188,10 +267,48 @@ local function cleanTracks(list)
 end
 
 -- ----------------------------------------------------------- Playback -------
-local function curPos()
-  if S.playing and S.t0 then
-    return math.min(S.p0 + (os.epoch("utc") - S.t0) / 1000, S.pmax)
+-- The server cuts SponsorBlock segments out of the stream. Played time (seconds of audio
+-- since `start`) therefore maps to a position in the video that jumps over each segment.
+local function mapSkips(start, played, skips)
+  local pos = start
+  for _, sg in ipairs(skips or {}) do
+    local a, b = sg[1], sg[2]
+    if b > pos then
+      if a > pos then
+        if pos + played < a then break end
+        played = played - (a - pos)
+      end
+      pos = b
+    end
   end
+  return pos + played
+end
+
+-- inverse: played seconds after `start` at video position `pos`
+local function unmapSkips(start, pos, skips)
+  local played, cur = 0, start
+  for _, sg in ipairs(skips or {}) do
+    local a, b = sg[1], sg[2]
+    if b > cur then
+      if pos < a then break end
+      if a > cur then played = played + (a - cur) end
+      cur = b
+      if pos < cur then return played end
+    end
+  end
+  return played + math.max(0, pos - cur)
+end
+
+-- seconds of audio played since the stream started (nil before the first block)
+local function playedTime()
+  if S.playing and S.t0 then
+    return math.min((os.epoch("utc") - S.t0) / 1000, S.pmax - S.p0)
+  end
+end
+
+local function curPos()
+  local played = playedTime()
+  if played then return mapSkips(S.p0, played, S.skips) end
   return S.startAt or 0
 end
 
@@ -376,23 +493,51 @@ local function buildLut(g)
   lutGain = g
 end
 
-local function decode(msg)
+-- decodes `len` bytes of PCM starting at byte `from` (one channel plane of a block)
+local function decode(msg, from, len)
   local g = sampleGain()
   if g ~= lutGain then buildLut(g) end
   local lut = gainLut
-  local out, n, byte = {}, #msg, string.byte
-  for i = 1, n, 2048 do
-    local t = { byte(msg, i, math.min(i + 2047, n)) }
-    for k = 1, #t do out[i + k - 1] = lut[t[k]] end
+  local out, byte = {}, string.byte
+  local last = from + len - 1
+  for i = from, last, 4096 do
+    local t = { byte(msg, i, math.min(i + 4095, last)) }
+    local o = i - from
+    for k = 1, #t do out[o + k] = lut[t[k]] end
   end
   return out
+end
+
+-- Stereo: speakers set to left/right get their own channel; "both" (default) gets mono.
+-- Returns the channel count to request and the plane index (0-based) per speaker.
+local function speakerPlanes()
+  local roles = parseSpeakerRoles()
+  local lr, both = false, false
+  local r = {}
+  for i, sp in ipairs(speakers) do
+    r[i] = roles[peripheral.getName(sp)] or "both"
+    if r[i] == "both" then both = true else lr = true end
+  end
+  local ch = lr and (both and 3 or 2) or 1
+  local planes = {}
+  for i = 1, #speakers do
+    planes[i] = (r[i] == "left" and 0) or (r[i] == "right" and 1) or (ch == 3 and 2) or 0
+  end
+  return ch, planes
+end
+
+local function sbParam()
+  return S.sponsorblock and (settings.get("ytplayer.sbcats") or "") or ""
 end
 
 -- Returns "eof", "abort" or "error", msg
 local function streamTrack(track, start, gen)
   S.buffering = true
   dirty()
-  local url = WS_SERVER .. "/api/stream" .. query({ id = track.id, start = string.format("%.2f", start), chunk = CHUNK })
+  local ch, planes = speakerPlanes()
+  local url = WS_SERVER .. "/api/stream" .. query({
+    id = track.id, start = string.format("%.2f", start), chunk = CHUNK, ch = ch, sb = sbParam(),
+  })
   local ws, err = http.websocket(url)
   if not ws then return "error", err or "WebSocket connection failed" end
   if S.gen ~= gen then ws.close(); return "abort" end
@@ -417,6 +562,12 @@ local function streamTrack(track, start, gen)
     if meta.type == "error" then return "error", meta.msg end
     if meta.duration then S.dur = meta.duration end
     S.p0, S.pmax, S.t0 = start, start, nil
+    S.skips = type(meta.skips) == "table" and meta.skips or {}
+    local sps = speakers -- the planes belong to this speaker list
+    if (tonumber(meta.ch) or 1) ~= ch then -- older server: mono only
+      ch = tonumber(meta.ch) or 1
+      for i in pairs(planes) do planes[i] = 0 end
+    end
     ws.send("n")
     while true do
       local msg, bin = receive(30)
@@ -428,20 +579,29 @@ local function streamTrack(track, start, gen)
         if m.type == "error" then return "error", m.msg end
       else
         ws.send("n") -- request the next block while this one plays
-        local buf = decode(msg)
+        local plen = math.floor(#msg / ch)
+        local bufs = {}
         local pending = {}
-        for i, s in ipairs(speakers) do pending[i] = s end
+        for i, s in ipairs(sps) do
+          local pl = planes[i] or 0
+          bufs[pl] = bufs[pl] or decode(msg, pl * plen + 1, plen)
+          pending[i] = s
+        end
         while next(pending) do
           for i, s in pairs(pending) do
-            if s.playAudio(buf, speakerVolume()) then pending[i] = nil end
+            if s.playAudio(bufs[planes[i] or 0], speakerVolume()) then pending[i] = nil end
           end
           if next(pending) then
             waitEvent()
             if S.gen ~= gen then return "abort" end
           end
         end
-        if not S.t0 then S.t0 = os.epoch("utc"); S.buffering = false; S.started = true; dirty() end
-        S.pmax = S.pmax + #buf / RATE
+        if not S.t0 then
+          S.t0 = os.epoch("utc"); S.buffering = false; S.started = true
+          os.queueEvent("ytp_started")
+          dirty()
+        end
+        S.pmax = S.pmax + plen / RATE
       end
     end
   end)
@@ -452,7 +612,7 @@ end
 
 -- wait for the speaker buffer to drain (end of track), abortable
 local function drain(gen)
-  local rest = S.pmax - curPos()
+  local rest = (S.pmax - S.p0) - (playedTime() or 0)
   if rest <= 0 then return true end
   local timer = os.startTimer(rest + 0.2)
   while true do
@@ -498,6 +658,51 @@ local function audioLoop()
       if S.playing and track and #speakers == 0 then setStatus("No speaker attached!", true) end
       os.pullEvent("ytp_ctl")
     end
+  end
+end
+
+-- ------------------------------------------------- Prefetch / autoplay ----
+-- When a track starts: let the server resolve + cache the next one, and with autoplay
+-- append related tracks once the last track of the queue is playing.
+local function onTrackStarted()
+  local track = S.queue[S.idx]
+  if not track then return end
+  if S.autoplay and S.loop == "off" and S.idx == #S.queue and not track.relatedDone then
+    track.relatedDone = true
+    addJob(function()
+      local ok, res = pcall(api, "/api/related", { id = track.id, limit = 10 })
+      if not ok then return end
+      local seen = {}
+      for _, t in ipairs(S.queue) do seen[t.id] = true end
+      local add = {}
+      for _, t in ipairs(cleanTracks(res.results)) do
+        if not seen[t.id] then t.auto = true; add[#add + 1] = t; seen[t.id] = true end
+      end
+      -- keep the queue bounded: drop old, already played tracks
+      while #S.queue + #add > 200 and S.idx > 1 do
+        table.remove(S.queue, 1)
+        S.idx = S.idx - 1
+      end
+      if #add > 0 then
+        addTracks(add, false)
+        setStatus("Autoplay: " .. #add .. " related tracks added")
+        local nxt = S.queue[S.idx + 1]
+        if nxt then pcall(api, "/api/prefetch", { id = nxt.id, video = S.video and 1 or 0, sb = sbParam() }) end
+      end
+    end)
+  end
+  local nxt = S.queue[S.idx + 1] or (S.loop == "all" and S.queue[1]) or nil
+  if nxt and nxt ~= track then
+    addJob(function()
+      pcall(api, "/api/prefetch", { id = nxt.id, video = S.video and 1 or 0, sb = sbParam() })
+    end)
+  end
+end
+
+local function prefetchLoop()
+  while true do
+    os.pullEvent("ytp_started")
+    onTrackStarted()
   end
 end
 
@@ -843,6 +1048,29 @@ toggleSpatial = function()
   dirty()
 end
 
+local function toggleSetting(field, key, onMsg, offMsg)
+  S[field] = not S[field]
+  settings.set(key, S[field])
+  settings.save()
+  setStatus(S[field] and onMsg or offMsg)
+  dirty()
+end
+
+local function toggleVideo()
+  toggleSetting("video", "ytplayer.video", "Video on", "Video off")
+  os.queueEvent("ytp_video")
+end
+
+local function toggleSB()
+  -- applies from the next track start or seek
+  toggleSetting("sponsorblock", "ytplayer.sponsorblock", "SponsorBlock on", "SponsorBlock off")
+end
+
+local function toggleAutoplay()
+  toggleSetting("autoplay", "ytplayer.autoplay", "Autoplay on", "Autoplay off")
+  if S.autoplay and S.started then onTrackStarted() end
+end
+
 local FPS_STEPS = { 5, 10, 15, 20 }
 local function fpsSetting()
   return clamp(math.floor(tonumber(settings.get("ytplayer.fps")) or 20), 1, 20)
@@ -942,21 +1170,17 @@ local function controlButtons()
     { "|\17", prevTrack, 1 },
     { S.playing and "\149\149" or "\16", togglePlay, 0, S.playing },
     { "\16|", function() nextTrack(false) end, 1 },
-    { "-", function() setVolume(S.volume - 0.1) end, 3 },
-    { "+", function() setVolume(S.volume + 0.1) end, 3 },
+    { "-", function() setVolume(S.volume - 0.1) end, 2 },
+    { "+", function() setVolume(S.volume + 0.1) end, 2 },
     { loopLbl, function()
         S.loop = ({ off = "all", all = "one", one = "off" })[S.loop]
         dirty()
       end, 2, S.loop ~= "off" },
     { "Shuf", function() S.shuffle = not S.shuffle; dirty() end, 2, S.shuffle },
+    { "Auto", toggleAutoplay, 4, S.autoplay },
     { "3D", toggleSpatial, 4, S.spatial },
-    { "Vid", function()
-        S.video = not S.video
-        settings.set("ytplayer.video", S.video)
-        settings.save()
-        os.queueEvent("ytp_video")
-        dirty()
-      end, 2, S.video },
+    { "Vid", toggleVideo, 3, S.video },
+    { "...", function(_, _, d) d.menu = true; dirty() end, 0 },
   }
 end
 
@@ -979,7 +1203,8 @@ local function drawControls(d, r)
   for _, b in ipairs(shown) do
     local lbl = " " .. b[1] .. " "
     put(t, x, r.y, lbl, FG, b[4] and ACC or PANEL)
-    hit(d, x, r.y, #lbl, 1, b[2])
+    local fn = b[2]
+    hit(d, x, r.y, #lbl, 1, function() fn(d) end)
     x = x + #lbl + 1
   end
 end
@@ -1155,13 +1380,61 @@ local function drawOSK(d)
   end
 end
 
+-- Options overlay ("..." button): every setting, also on screens too small for all buttons
+local function drawMenu(d)
+  local t, w, h = d.win, d.w, d.h
+  fill(t, { x = 1, y = 1, w = w, h = h }, BG)
+  put(t, 1, 1, (" "):rep(w), FG, PANEL)
+  put(t, 2, 1, "Options", ACC, PANEL)
+  local onoff = function(v) return v and "on" or "off" end
+  local roles = parseSpeakerRoles()
+  local stereo = "mono"
+  for _, sp in ipairs(speakers) do
+    if (roles[peripheral.getName(sp)] or "both") ~= "both" then stereo = "stereo" end
+  end
+  local items = {
+    { "Volume  [-]  [+]", math.floor(S.volume * 100 + 0.5) .. "%", function(x)
+        setVolume(S.volume + (x <= math.floor(w / 2) and -0.1 or 0.1))
+      end },
+    { "Repeat", S.loop, function() S.loop = ({ off = "all", all = "one", one = "off" })[S.loop] end },
+    { "Shuffle", onoff(S.shuffle), function() S.shuffle = not S.shuffle end },
+    { "Video", onoff(S.video), toggleVideo },
+    { "Video frame rate", fpsSetting() .. " fps", cycleFps },
+    { "Spatial sound (3D)", onoff(S.spatial), toggleSpatial },
+    { "SponsorBlock", onoff(S.sponsorblock), toggleSB },
+    { "Autoplay", onoff(S.autoplay), toggleAutoplay },
+    { "Speakers", #speakers .. ", " .. stereo, function() setStatus("Stereo: run 'ytplayer setup' on the computer") end },
+    { "Version", VERSION, function() end },
+    { "Close", "", function() d.menu = nil; dirty() end },
+  }
+  local rowH = clamp(math.floor((h - 2) / #items), 1, 3)
+  local y = 3
+  for i, it in ipairs(items) do
+    if y + rowH - 1 > h then break end
+    local bg = (i % 2 == 0) and PANEL or "f"
+    if it[1] == "Close" then bg = ACC end
+    for j = 0, rowH - 1 do put(t, 1, y + j, (" "):rep(w), FG, bg) end
+    local my = y + math.floor((rowH - 1) / 2)
+    put(t, 2, my, trunc(it[1], w - 2), FG, bg)
+    if it[2] ~= "" then
+      local v = trunc(it[2], math.max(0, w - #it[1] - 4))
+      put(t, w - #v, my, v, (it[2] == "on" and ACC ~= bg) and ACC or FG, bg)
+    end
+    local fn = it[3]
+    hit(d, 1, y, w, rowH, function(x) fn(x); if it[1] ~= "Close" then dirty() end end)
+    y = y + rowH
+  end
+end
+
 local function renderDisplay(d)
   local t = d.win
   d.hits = {}
   t.setBackgroundColour(colours.black)
   t.clear()
   local L = d.layout
-  if d.osk then
+  if d.menu then
+    drawMenu(d)
+  elseif d.osk then
     drawOSK(d)
   elseif L.mini then
     drawMini(d)
@@ -1180,7 +1453,7 @@ end
 -- per video frame: redraw only the picture (and the fps label), not the whole UI
 local function renderVideoFrame(d)
   local L = d.layout
-  if d.osk or L.mini or not L.art or needRedraw then return renderDisplay(d) end
+  if d.osk or d.menu or L.mini or not L.art or needRedraw then return renderDisplay(d) end
   drawArt(d, L.art)
   if L.header and not S.status then drawFps(d, L.header, d.headerUsed or 0, false) end
   d.win.setVisible(true)
@@ -1232,6 +1505,7 @@ local function streamVideo(track, d, gen)
     local meta = first and textutils.unserialiseJSON(first)
     if type(meta) ~= "table" then return "error", "no response from server" end
     if meta.type ~= "meta" then return "error", meta.msg end
+    local vskips = type(meta.skips) == "table" and meta.skips or {}
     local frames, nextK, eof = {}, 0, false
     local shown, measureT = 0, os.epoch("utc")
     S.vdisp = d
@@ -1253,7 +1527,9 @@ local function streamVideo(track, d, gen)
       elseif ev[1] == "timer" and ev[2] == timer then
         timer = os.startTimer(1 / fps)
         -- frame k belongs to start + k / fps; show the newest one that is due, drop late ones
-        local due = math.floor((curPos() - offset - start) * fps)
+        -- frame k = k / fps seconds of video after `start`, SponsorBlock segments cut out
+        local pos = curPos() - offset
+        local due = pos < start and -1 or math.floor(unmapSkips(start, pos, vskips) * fps)
         local show
         while frames[1] and frames[1].k <= due do
           show = table.remove(frames, 1)
@@ -1394,7 +1670,7 @@ math.randomseed(os.epoch("utc"))
 term.setCursorBlink(false)
 rescan()
 
-local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop)
+local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop)
 restore()
 if not ok and err ~= "Terminated" then printError(err) end
 print("YT-Player stopped.")

@@ -1,13 +1,14 @@
 //! Video streaming for monitors: yt-dlp (360p video-only) -> ffmpeg (fps + scale to sub-pixels)
 //! -> VideoRenderer (16-colour palette + teletext cells) -> WebSocket (pull protocol).
 //!
-//! Protocol (WebSocket /api/video?id=..&start=..&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5):
-//!   Server -> Text   {"type":"meta","fps":10,"w":..,"h":..,"start":s}
+//! Protocol (WebSocket /api/video?id=..&start=..&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5&sb=..):
+//!   Server -> Text   {"type":"meta","fps":10,"w":..,"h":..,"start":s,"skips":[[a,b]..]}
 //!   Client -> Text   "n"                       (request next frame)
 //!   Server -> Binary frame: 48 bytes palette (16 x RGB), then per row
 //!                    w bytes text (128..159), w bytes fg hex, w bytes bg hex
 //!   Server -> Text   {"type":"eof"} | {"type":"error","msg":".."}
-//! Frame k belongs to time start + k / fps; the client syncs it to the audio clock.
+//! Frame k belongs to played time k / fps after `start`, with the SponsorBlock `skips` cut out
+//! exactly like in the audio stream; the client maps both to the same clock.
 
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::json;
@@ -15,6 +16,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
+
+use crate::audio::{early_fail, input_args, open_source, send_json, Source};
+use crate::cache::Kind;
+use crate::self_update::ActiveGuard;
 use tokio::sync::mpsc;
 
 use crate::ccimage::VideoRenderer;
@@ -32,24 +37,18 @@ pub struct VideoParams {
     pub fixed: [Option<u32>; 16],
     pub bg: u32,
     pub dither: f32,
+    pub sb: Vec<&'static str>,
 }
 
-fn spawn_ffmpeg(state: &AppState, url: &str, headers: &[(String, String)], p: &VideoParams) -> std::io::Result<Child> {
+fn spawn_ffmpeg(state: &AppState, src: &Source, p: &VideoParams, keep: Option<&str>) -> std::io::Result<Child> {
     let (pw, ph) = (p.w * 2, p.h * 3);
     let mut cmd = Command::new(&state.cfg.ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-    cmd.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]);
-    if !headers.is_empty() {
-        let h: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-        cmd.arg("-headers").arg(h);
-    }
-    if p.start > 0.0 {
-        cmd.arg("-ss").arg(format!("{:.3}", p.start));
-    }
-    cmd.arg("-i").arg(url);
+    input_args(&mut cmd, src, p.start);
+    // constant frame rate first, then cut the skip segments (same timeline as the audio)
+    let cut = keep.map(|k| format!("select='{k}',setpts=N/{}/TB,", p.fps)).unwrap_or_default();
     // keep aspect ratio, letterbox with the UI background colour
     let vf = format!(
-        "fps={fps},scale={pw}:{ph}:force_original_aspect_ratio=decrease:flags=lanczos,\
+        "fps={fps},{cut}scale={pw}:{ph}:force_original_aspect_ratio=decrease:flags=lanczos,\
          pad={pw}:{ph}:(ow-iw)/2:(oh-ih)/2:color=0x{bg:06x},format=rgb24",
         fps = p.fps,
         bg = p.bg
@@ -59,31 +58,30 @@ fn spawn_ffmpeg(state: &AppState, url: &str, headers: &[(String, String)], p: &V
     cmd.spawn()
 }
 
-async fn send_json(ws: &mut WebSocket, v: serde_json::Value) -> bool {
-    ws.send(Message::Text(v.to_string().into())).await.is_ok()
-}
-
 pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
+    let _active = ActiveGuard::new(&state.active);
     let id = p.id.clone();
     let mut child = None;
     let mut last_err = String::new();
+    let mut skips = Vec::new();
     for attempt in 0..2 {
-        let si = match state.yt.stream_info(&id, attempt > 0, true).await {
-            Ok(si) => si,
+        let (src, segs) = tokio::join!(
+            open_source(&state, &id, Kind::Video, attempt > 0),
+            state.sb.segments(&id, &p.sb, None)
+        );
+        let src = match src {
+            Ok(s) => s,
             Err(e) => {
                 last_err = e.to_string();
                 continue;
             }
         };
-        match spawn_ffmpeg(&state, &si.url, &si.headers, &p) {
+        skips = segs;
+        let keep = crate::sponsorblock::keep_expr(&skips, p.start);
+        match spawn_ffmpeg(&state, &src, &p, keep.as_deref()) {
             Ok(mut c) => {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                if let Ok(Some(_)) = c.try_wait() {
-                    let mut err = String::new();
-                    if let Some(mut e) = c.stderr.take() {
-                        let _ = e.read_to_string(&mut err).await;
-                    }
-                    last_err = format!("ffmpeg: {}", err.lines().last().unwrap_or("").trim());
+                if let Some(err) = early_fail(&mut c, src.cached).await {
+                    last_err = err;
                     state.yt.forget(&id);
                     continue;
                 }
@@ -103,7 +101,8 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
     };
 
     eprintln!("[video {id}] start at {:.1}s, {}x{} cells, {} fps", p.start, p.w, p.h, p.fps);
-    let meta = json!({"type": "meta", "fps": p.fps, "w": p.w, "h": p.h, "start": p.start});
+    let skips_json: Vec<[f64; 2]> = skips.iter().filter(|(_, b)| *b > p.start).map(|(a, b)| [*a, *b]).collect();
+    let meta = json!({"type": "meta", "fps": p.fps, "w": p.w, "h": p.h, "start": p.start, "skips": skips_json});
     if !send_json(&mut ws, meta).await {
         return;
     }

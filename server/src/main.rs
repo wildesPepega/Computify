@@ -1,19 +1,24 @@
 //! ccyt-server: YouTube API for CC:Tweaked.
 //!
 //! Endpoints (all optionally protected with ?key=<CCYT_TOKEN> or header X-CCYT-Key):
-//!   GET /api/health
+//!   GET /api/health                       -> {"ok":true,"version":"x.y.z"}
 //!   GET /api/search?q=..&limit=10          -> {"results":[Track]}
 //!   GET /api/resolve?q=..&limit=10         -> {"results":[Track]}  (video/playlist URL or search)
 //!   GET /api/thumb?id=..&w=..&h=..&fixed=f:0f0f0f,0:f0f0f0&fit=contain|cover&dither=0.85
 //!                                          -> {"w","h","palette":[16],"rows":[[text,fg,bg]]}
-//!   WS  /api/stream?id=..&start=0&chunk=16384   (see audio.rs)
-//!   WS  /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5   (see video.rs)
+//!   GET /api/related?id=..&limit=10        -> {"results":[Track]}  (YouTube mix, for autoplay)
+//!   GET /api/prefetch?id=..&video=0&sb=..  -> starts resolving/caching a track in the background
+//!   WS  /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..   (see audio.rs)
+//!   WS  /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5&sb=..   (see video.rs)
 //!   GET /ytplayer.lua                      -> CC client with the server URL pre-filled (no key)
 
 mod audio;
+mod cache;
 mod ccimage;
 mod cctext;
 mod link;
+mod self_update;
+mod sponsorblock;
 mod video;
 mod ytdlp;
 mod ytdlp_update;
@@ -43,6 +48,12 @@ pub struct Config {
     /// CCYT_YTDLP_DIR: managed yt-dlp onedir install (see ytdlp_update.rs)
     pub ytdlp_dir: Option<String>,
     pub ytdlp_autoupdate: bool,
+    /// CCYT_CACHE_DIR / CCYT_CACHE_MB (0 = off)
+    pub cache_dir: String,
+    pub cache_mb: u64,
+    /// CCYT_AUTOUPDATE (egg: AUTO_UPDATE): update the server binary from GitHub releases
+    pub autoupdate: bool,
+    pub update_repo: String,
 }
 
 fn find_in_path(bin: &str) -> Option<std::path::PathBuf> {
@@ -104,6 +115,15 @@ impl Config {
                 env("CCYT_YTDLP_AUTOUPDATE").or(env("AUTO_UPDATE_YTDLP")).as_deref(),
                 Some("1" | "true" | "yes")
             ),
+            cache_dir: env("CCYT_CACHE_DIR").unwrap_or_else(|| "cache".into()),
+            cache_mb: env("CCYT_CACHE_MB").and_then(|v| v.parse().ok()).unwrap_or(2048),
+            // a source build is not replaced by release binaries
+            // unset: on inside Pterodactyl (P_SERVER_UUID), so existing eggs get it without re-import
+            autoupdate: match env("CCYT_AUTOUPDATE").or(env("AUTO_UPDATE")).as_deref() {
+                Some(v) => matches!(v, "1" | "true" | "yes"),
+                None => env("P_SERVER_UUID").is_some(),
+            } && env("BUILD_FROM_SOURCE").as_deref() != Some("1"),
+            update_repo: env("CCYT_UPDATE_REPO").unwrap_or_else(|| "wildesPepega/cctyt".into()),
             ytdlp_args: env("CCYT_YTDLP_ARGS")
                 .map(|s| s.split_whitespace().map(String::from).collect())
                 .unwrap_or_default(),
@@ -119,6 +139,10 @@ pub struct AppState {
     http: reqwest::Client,
     images: Mutex<HashMap<String, (Instant, Arc<DynamicImage>)>>,
     thumbs: Mutex<HashMap<ThumbKey, (Instant, Arc<String>)>>,
+    pub cache: Option<Arc<cache::MediaCache>>,
+    pub sb: sponsorblock::SponsorBlock,
+    /// active audio/video streams (auto-update waits for 0)
+    pub active: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 // ------------------------------------------------------------------ Errors --
@@ -162,8 +186,35 @@ fn num<T: std::str::FromStr>(q: &HashMap<String, String>, k: &str, def: T) -> T 
 
 // --------------------------------------------------------------- Handler ---
 
-async fn health() -> &'static str {
-    "ok"
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({ "ok": true, "version": self_update::VERSION }))
+}
+
+async fn related(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
+    auth(&s, &q, &h)?;
+    let id = q.get("id").filter(|v| ytdlp::valid_id(v)).ok_or_else(|| bad("invalid id"))?;
+    let res = s.yt.related(id, num(&q, "limit", 10)).await?;
+    Ok(Json(json!({ "results": res })))
+}
+
+/// Resolves (and caches) a track ahead of time so the next track starts at once.
+async fn prefetch(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
+    auth(&s, &q, &h)?;
+    let id = q.get("id").filter(|v| ytdlp::valid_id(v)).ok_or_else(|| bad("invalid id"))?.clone();
+    let video = q.get("video").map(String::as_str) == Some("1");
+    let sb = sponsorblock::parse_categories(q.get("sb").map(String::as_str).unwrap_or(""));
+    tokio::spawn(async move {
+        let _ = tokio::join!(
+            audio::open_source(&s, &id, cache::Kind::Audio, false),
+            async {
+                if video {
+                    let _ = audio::open_source(&s, &id, cache::Kind::Video, false).await;
+                }
+            },
+            s.sb.segments(&id, &sb, None)
+        );
+    });
+    Ok(Json(json!({ "ok": true })))
 }
 
 const LUA_CLIENT: &str = include_str!("../../cc/ytplayer.lua");
@@ -177,15 +228,14 @@ async fn lua_client(h: HeaderMap) -> Response {
         Some("https") => "https",
         _ => "http",
     };
-    let body = if safe {
-        LUA_CLIENT.replacen(
-            "local DEFAULT_SERVER = nil",
-            &format!("local DEFAULT_SERVER = \"{proto}://{host}\""),
-            1,
-        )
-    } else {
-        LUA_CLIENT.to_string()
-    };
+    let mut body = LUA_CLIENT.replacen(
+        "local VERSION = \"dev\"",
+        &format!("local VERSION = \"{}\"", self_update::VERSION),
+        1,
+    );
+    if safe {
+        body = body.replacen("local DEFAULT_SERVER = nil", &format!("local DEFAULT_SERVER = \"{proto}://{host}\""), 1);
+    }
     ([("content-type", "text/plain; charset=utf-8")], body).into_response()
 }
 
@@ -300,10 +350,11 @@ async fn stream(
     let id = q.get("id").filter(|v| ytdlp::valid_id(v)).ok_or_else(|| bad("invalid id"))?.clone();
     let start: f64 = num(&q, "start", 0.0f64).max(0.0);
     // CC:Tweaked: websocket messages max. 128 KiB (default), playAudio max. 128*1024 samples
-    let chunk: usize = num(&q, "chunk", 16384usize).clamp(1024, 131_072);
-    Ok(ws
-        .max_message_size(1 << 16)
-        .on_upgrade(move |sock| audio::handle(sock, s, id, start, chunk)))
+    let ch: usize = num(&q, "ch", 1usize).clamp(1, 3);
+    let chunk: usize = num(&q, "chunk", 16384usize).clamp(1024, 131_072 / ch);
+    let sb = sponsorblock::parse_categories(q.get("sb").map(String::as_str).unwrap_or(""));
+    let p = audio::StreamParams { id, start, chunk, ch, sb };
+    Ok(ws.max_message_size(1 << 16).on_upgrade(move |sock| audio::handle(sock, s, p)))
 }
 
 async fn video_stream(
@@ -333,6 +384,7 @@ async fn video_stream(
         bg: fixed[bg_slot].unwrap_or(0),
         fixed,
         dither: num(&q, "dither", 0.5f32).clamp(0.0, 1.0),
+        sb: sponsorblock::parse_categories(q.get("sb").map(String::as_str).unwrap_or("")),
     };
     Ok(ws.max_message_size(1 << 16).on_upgrade(move |sock| video::handle(sock, s, params)))
 }
@@ -340,6 +392,9 @@ async fn video_stream(
 #[tokio::main]
 async fn main() {
     let mut cfg = Config::from_env();
+    if cfg.autoupdate {
+        self_update::on_start(&cfg.update_repo).await;
+    }
     if let Some(dir) = cfg.ytdlp_dir.clone() {
         let mut dir = std::path::PathBuf::from(dir);
         if dir.is_relative() {
@@ -372,7 +427,17 @@ async fn main() {
         http,
         images: Mutex::new(HashMap::new()),
         thumbs: Mutex::new(HashMap::new()),
+        cache: cache::MediaCache::new(cfg.cache_dir.clone().into(), cfg.cache_mb),
+        sb: sponsorblock::SponsorBlock::new(),
+        active: Default::default(),
     });
+    if cfg.autoupdate {
+        self_update::spawn_periodic(cfg.update_repo.clone(), state.active.clone());
+    }
+    let cache_info = match &state.cache {
+        Some(c) => format!("{} ({} MB)", c.dir().display(), cfg.cache_mb),
+        None => "off".into(),
+    };
 
     let app = Router::new()
         .route("/api/health", get(health))
@@ -382,16 +447,20 @@ async fn main() {
         .route("/api/thumb", get(thumb))
         .route("/api/stream", get(stream))
         .route("/api/video", get(video_stream))
+        .route("/api/related", get(related))
+        .route("/api/prefetch", get(prefetch))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await.expect("failed to bind");
     println!(
-        "ccyt listening on {} (token: {}, yt-dlp: {}, ffmpeg: {}, resampler: {})",
+        "ccyt listening on {} (version {}, token: {}, yt-dlp: {}, ffmpeg: {}, resampler: {}, cache: {})",
         cfg.bind,
+        self_update::VERSION,
         if cfg.token.is_some() { "on" } else { "off" },
         cfg.ytdlp,
         cfg.ffmpeg,
-        if cfg.audio_filter.contains("soxr") { "soxr" } else { "swr" }
+        if cfg.audio_filter.contains("soxr") { "soxr" } else { "swr" },
+        cache_info
     );
     axum::serve(listener, app).await.expect("server");
 }

@@ -123,6 +123,14 @@ impl YtDlp {
         Ok(entries(&v))
     }
 
+    /// Tracks related to a video (YouTube mix "RD<id>"), for autoplay. Excludes the video itself.
+    pub async fn related(&self, id: &str, limit: usize) -> Result<Vec<Track>> {
+        let url = format!("https://www.youtube.com/watch?v={id}&list=RD{id}");
+        let end = (limit.clamp(1, 50) + 1).to_string();
+        let v = self.run_json(&["--flat-playlist", "--playlist-end", &end, "--", &url]).await?;
+        Ok(entries(&v).into_iter().filter(|t| t.id != id).take(limit).collect())
+    }
+
     /// Resolve a YouTube link (video, playlist, timestamp, ...) or a bare video id,
     /// otherwise treat the input as a search query.
     pub async fn resolve(&self, q: &str, limit: usize) -> Result<Resolved> {

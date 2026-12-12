@@ -33,6 +33,12 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Text.** The CC font has 256 glyphs: ASCII plus ISO-8859-1 (umlauts, accents, ß, ñ, ...). Those are shown as they are. The server transliterates other scripts to Latin letters (Cyrillic, Greek, Korean, Arabic, Japanese/Chinese as pinyin-style romanisation) and drops emoji. Typed umlauts work in the search; the on-screen keyboard on monitors has an `äé` layer.
 
+**Start time.** The first play of a track needs a yt-dlp lookup (2–5 s). The client therefore asks the server to prepare the next track while the current one plays, and the server keeps played tracks in a disk cache. Cached tracks start in well under a second.
+
+**SponsorBlock** (on by default): sponsor segments, self-promotion, "subscribe" reminders and non-music parts of music videos are cut out by the server before the audio reaches the speaker, gaplessly. Only a 4-character hash prefix of the video ID is sent to SponsorBlock.
+
+**Autoplay** (on by default, `Auto` button): when the last track of the queue starts, related tracks from YouTube's mix are appended.
+
 ## Server
 
 ### Pterodactyl
@@ -47,6 +53,8 @@ Variables:
 | Variable | Meaning |
 |---|---|
 | `CCYT_TOKEN` | Optional API key. If set, the client must use `ytplayer <url> <key>`. |
+| `AUTO_UPDATE` | `1` installs new ccyt-server releases from GitHub by itself (on start and every 6 hours, only while nothing plays). The binary is checked against the release's SHA-256 file. The in-game client updates itself from the server on its next start. |
+| `CCYT_CACHE_MB` | Disk cache for songs and videos in `cache/` (default 2048 MB, `0` = off). Cached tracks start without yt-dlp and seek instantly; the least recently played are deleted first. |
 | `AUTO_UPDATE_YTDLP` | The server installs the yt-dlp onedir build into `bin/yt-dlp-dir` itself and, with this set to `1`, checks for updates on start and every 12 hours (recommended). |
 | `CCYT_COOKIES` | Path to a `cookies.txt`. Needed when YouTube says *"Sign in to confirm you're not a bot"*, which often happens on datacenter IPs. |
 | `CCYT_YTDLP_ARGS` | Extra yt-dlp arguments. |
@@ -70,12 +78,14 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/health` | Returns `ok`. |
+| `GET /api/health` | `{"ok":true,"version":"x.y.z"}` |
+| `GET /api/related?id=..&limit=10` | Related tracks (YouTube mix) for autoplay. |
+| `GET /api/prefetch?id=..&video=0&sb=..` | Resolves and caches a track in the background; the client calls it for the next track. |
 | `GET /api/search?q=..&limit=10` | `{"results":[{id,title,author,duration}]}` |
 | `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly. |
 | `GET /api/thumb?id=..&w=..&h=..&fixed=f:111111,0:f0f0f0&fit=contain\|cover&dither=0.85` | Cover for `w`×`h` text cells: `{palette:[16], rows:[[text,fg,bg]]}`. `text` is base32-encoded, character = `128 + tonumber(c, 32)`. |
-| `WS /api/stream?id=..&start=0&chunk=16384` | Pull protocol: the server first sends `{"type":"meta",...}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128). At the end the server sends `{"type":"eof"}`. |
-| `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `start + k / fps`. |
+| `WS /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..` | Pull protocol: the server first sends `{"type":"meta",...,"skips":[[a,b]]}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128): `ch=1` mono, `ch=2` left then right, `ch=3` left, right, mono (each `chunk` bytes). `sb` lists SponsorBlock categories; those segments are cut out and listed in `skips`. At the end the server sends `{"type":"eof"}`. |
+| `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `k / fps` seconds of video after `start`, with the same `skips` cut out as in the audio. |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
 
 If a token is set, every `/api` call needs `?key=<token>` or the `X-CCYT-Key` header.
@@ -105,6 +115,7 @@ The server URL and key are saved, so afterwards `ytplayer` is enough.
 
 - An **Advanced Computer** is required.
 - You need at least one **speaker**. Multiple speakers play the same audio in sync.
+- **Stereo:** run `ytplayer setup` once. Every speaker plays a tone and you assign it to *left*, *right* or *both*. Left/right speakers then get their own channel, *both* gets the mono mix.
 - **Monitors** are optional, in any number and size. Advanced monitors are needed for colour and touch.
 
 The UI adapts automatically:
@@ -130,14 +141,21 @@ set ytplayer.video false                           -- video off (normally set vi
 set ytplayer.fps 20                                -- video frame rate, 1-20 (Minecraft runs 20 ticks/s, so 20 is the limit)
 set ytplayer.spatial false                         -- spatial sound off (normally via the 3D button or by tapping the volume)
 set ytplayer.videooffset 0.2                       -- shift the video vs. the audio in seconds (+ = later)
+set ytplayer.sponsorblock false                    -- don't skip SponsorBlock segments
+set ytplayer.sbcats sponsor,music_offtopic         -- SponsorBlock categories (sponsor, selfpromo, interaction, intro, outro, preview, music_offtopic, filler)
+set ytplayer.autoplay false                        -- stop when the queue ends instead of playing related tracks
+set ytplayer.autoupdate false                      -- don't update the client from the server on start
+set ytplayer.speakers speaker_0=left,speaker_1=right  -- stereo roles (normally via "ytplayer setup")
 ```
+
+Most of these can also be changed in-game in the options menu (`...` button).
 
 ### Controls
 
 - **Touch and mouse:** tap a track to play it, `x` removes it. Tap a search result (or its `+`) to add it to the queue, `►` plays it right away. Tap the progress bar to seek.
 - **Links:** paste or type any YouTube link and press `Enter` (or OK on the on-screen keyboard). Supported: `youtu.be/…`, `youtube.com/watch?v=…`, `/shorts/…`, `/live/…`, `/embed/…`, `m.` and `music.youtube.com`, links without `https://`, bare video IDs and playlists (`list=…`). Timestamps (`t=90`, `t=1m30s`, `start=…`, `#t=…`) start the track at that position. A playlist link with a video (`watch?v=…&list=…`) starts at that video.
 - **Keyboard on the computer:** type to search, `Enter` searches or loads a link, `Tab` switches the view, `←`/`→` seeks ±10 s, `↑`/`↓` scrolls, Space (with an empty search) pauses.
-- **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle), `3D` (spatial sound on/off, also by tapping the volume in the header), `Vid` (video on/off). The header shows the measured video frame rate in the middle; tap it to switch between 5/10/15/20 fps.
+- **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle), `3D` (spatial sound on/off, also by tapping the volume in the header), `Auto` (autoplay), `Vid` (video on/off), `...` (options menu: every setting, also on small screens). The header shows the measured video frame rate in the middle; tap it to switch between 5/10/15/20 fps.
 
 ## Development
 
