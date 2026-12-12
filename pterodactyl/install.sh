@@ -19,10 +19,16 @@ export TMPDIR="$WORK"
 trap 'rm -rf "$WORK"' EXIT
 cd /mnt/server
 
+# curl with retries; aborts a stalled transfer (< 50 KB/s for 60 s) instead of hanging forever
+dl() {
+  curl -fSL --retry 3 --retry-delay 3 --connect-timeout 20 \
+       --speed-limit 51200 --speed-time 60 -s -o "$1" "$2"
+}
+
 ARCH=$(uname -m)
 case "$ARCH" in
-  x86_64)  ASSET=ccyt-server-x86_64-linux;   YTDLP_ASSET=yt-dlp_linux;          FFMPEG_ARCH=amd64 ;;
-  aarch64) ASSET=ccyt-server-aarch64-linux;  YTDLP_ASSET=yt-dlp_linux_aarch64;  FFMPEG_ARCH=arm64 ;;
+  x86_64)  ASSET=ccyt-server-x86_64-linux;   YTDLP_ASSET=yt-dlp_linux;          FFMPEG_ARCH=amd64; BTBN=linux64 ;;
+  aarch64) ASSET=ccyt-server-aarch64-linux;  YTDLP_ASSET=yt-dlp_linux_aarch64;  FFMPEG_ARCH=arm64; BTBN=linuxarm64 ;;
   *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 
@@ -51,8 +57,8 @@ else
     BASE="https://github.com/${SLUG}/releases/download/${VERSION}"
   fi
   echo ">> Downloading prebuilt ${ASSET} (${VERSION}) from ${SLUG}"
-  curl -fsSL -o "$WORK/$ASSET" "$BASE/$ASSET"
-  curl -fsSL -o "$WORK/$ASSET.sha256" "$BASE/$ASSET.sha256"
+  dl "$WORK/$ASSET" "$BASE/$ASSET"
+  dl "$WORK/$ASSET.sha256" "$BASE/$ASSET.sha256"
   (cd "$WORK" && sha256sum -c "$ASSET.sha256")
   cp "$WORK/$ASSET" /mnt/server/ccyt-server
 fi
@@ -60,15 +66,39 @@ chmod +x /mnt/server/ccyt-server
 
 # --------------------------------------------------------------------- yt-dlp
 echo ">> Downloading yt-dlp (${YTDLP_ASSET})"
-curl -fsSL -o /mnt/server/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}"
+dl /mnt/server/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}"
 chmod +x /mnt/server/bin/yt-dlp
 
 # --------------------------------------------------------------------- ffmpeg
-echo ">> Downloading static ffmpeg (${FFMPEG_ARCH})"
-mkdir -p "$WORK/ffmpeg"
-curl -fsSL -o "$WORK/ffmpeg.tar.xz" "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-${FFMPEG_ARCH}-static.tar.xz"
-tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK/ffmpeg" --strip-components=1
-cp "$WORK/ffmpeg/ffmpeg" /mnt/server/bin/ffmpeg
+# Primary: BtbN builds via the GitHub CDN (fast, includes libsoxr, needs only glibc >= 2.28).
+# Fallback: johnvansickle.com static builds (slow mirror).
+FFMPEG_SOURCES=(
+  "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-${BTBN}-gpl.tar.xz"
+  "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-${FFMPEG_ARCH}-static.tar.xz"
+)
+FFMPEG_OK=0
+for url in "${FFMPEG_SOURCES[@]}"; do
+  echo ">> Downloading ffmpeg: $url"
+  rm -rf "$WORK/ffmpeg" "$WORK/ffmpeg.tar.xz" && mkdir -p "$WORK/ffmpeg"
+  if dl "$WORK/ffmpeg.tar.xz" "$url"; then
+    echo "   $(du -h "$WORK/ffmpeg.tar.xz" | cut -f1) downloaded, extracting ffmpeg..."
+    # extract only the ffmpeg binary (layout differs: */bin/ffmpeg or */ffmpeg)
+    if tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK/ffmpeg" --wildcards --no-anchored '*/ffmpeg'; then
+      BIN=$(find "$WORK/ffmpeg" -type f -name ffmpeg | head -n 1)
+      if [ -n "$BIN" ]; then
+        cp "$BIN" /mnt/server/bin/ffmpeg
+        FFMPEG_OK=1
+        break
+      fi
+    fi
+  fi
+  echo "   failed, trying next source"
+done
+rm -rf "$WORK/ffmpeg" "$WORK/ffmpeg.tar.xz"
+if [ "$FFMPEG_OK" != "1" ]; then
+  echo "ERROR: could not download ffmpeg from any source."
+  exit 1
+fi
 chmod +x /mnt/server/bin/ffmpeg
 
 echo ">> Done."
