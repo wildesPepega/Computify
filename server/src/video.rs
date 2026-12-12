@@ -10,14 +10,14 @@
 //! Frame k belongs to played time k / fps after `start`, with the SponsorBlock `skips` cut out
 //! exactly like in the audio stream; the client maps both to the same clock.
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::WebSocket;
 use serde_json::json;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
-use crate::audio::{early_fail, input_args, open_source, send_json, Source};
+use crate::audio::{early_fail, input_args, open_source, send_json, serve_pull, Source};
 use crate::cache::Kind;
 use crate::self_update::ActiveGuard;
 use tokio::sync::mpsc;
@@ -131,23 +131,7 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
         }
     });
 
-    while let Some(msg) = ws.recv().await {
-        match msg {
-            Ok(Message::Text(t)) if t.as_str() == "n" => match rx.recv().await {
-                Some(frame) => {
-                    if ws.send(Message::Binary(frame.into())).await.is_err() {
-                        break;
-                    }
-                }
-                None => {
-                    let _ = send_json(&mut ws, json!({"type": "eof"})).await;
-                    break;
-                }
-            },
-            Ok(Message::Close(_)) | Err(_) => break,
-            _ => {}
-        }
-    }
+    serve_pull(&mut ws, &mut rx).await;
     reader.abort();
     let _ = child.kill().await;
     eprintln!("[video {id}] finished");

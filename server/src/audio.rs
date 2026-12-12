@@ -134,6 +134,28 @@ pub async fn early_fail(c: &mut Child, cached: bool) -> Option<String> {
     None
 }
 
+/// Pull protocol: every "n" from the client is answered with the next block;
+/// when the producer is done the client gets {"type":"eof"}.
+pub async fn serve_pull(ws: &mut WebSocket, rx: &mut mpsc::Receiver<Vec<u8>>) {
+    while let Some(msg) = ws.recv().await {
+        match msg {
+            Ok(Message::Text(t)) if t.as_str() == "n" => match rx.recv().await {
+                Some(block) => {
+                    if ws.send(Message::Binary(block.into())).await.is_err() {
+                        break;
+                    }
+                }
+                None => {
+                    let _ = send_json(ws, json!({"type": "eof"})).await;
+                    break;
+                }
+            },
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => {}
+        }
+    }
+}
+
 pub struct StreamParams {
     pub id: String,
     pub start: f64,
@@ -152,7 +174,7 @@ fn planes(inter: &[u8], ch: usize) -> Vec<u8> {
         out[i] = l;
         out[n + i] = r;
         if ch == 3 {
-            out[2 * n + i] = ((l as u16 + r as u16 + 1) / 2) as u8;
+            out[2 * n + i] = (l as u16 + r as u16).div_ceil(2) as u8;
         }
     }
     out
@@ -251,23 +273,7 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: StreamParams) {
         }
     });
 
-    while let Some(msg) = ws.recv().await {
-        match msg {
-            Ok(Message::Text(t)) if t.as_str() == "n" => match rx.recv().await {
-                Some(block) => {
-                    if ws.send(Message::Binary(block.into())).await.is_err() {
-                        break;
-                    }
-                }
-                None => {
-                    let _ = send_json(&mut ws, json!({"type": "eof"})).await;
-                    break;
-                }
-            },
-            Ok(Message::Close(_)) | Err(_) => break,
-            _ => {}
-        }
-    }
+    serve_pull(&mut ws, &mut rx).await;
     reader.abort();
     let _ = child.kill().await;
     eprintln!("[stream {id}] finished");

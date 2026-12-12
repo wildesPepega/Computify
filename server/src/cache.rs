@@ -102,7 +102,7 @@ impl MediaCache {
     pub fn spawn_download(self: &Arc<Self>, kind: Kind, id: &str, si: StreamInfo) {
         // livestreams (HLS manifests) and very long videos are not cached
         let live = si.url.contains(".m3u8") || si.url.contains("/manifest/");
-        if live || si.duration.map_or(true, |d| d > 3.0 * 3600.0) || self.has(kind, id) {
+        if live || si.duration.is_none_or(|d| d > 3.0 * 3600.0) || self.has(kind, id) {
             return;
         }
         if !self.inflight.lock().unwrap().insert((kind, id.to_string())) {

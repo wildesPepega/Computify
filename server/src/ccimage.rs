@@ -435,11 +435,11 @@ impl VideoRenderer {
 
     pub fn render(&mut self, rgb: &[u8]) -> Vec<u8> {
         let mut work: Vec<Lab> = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .map(|p| rgb_to_oklab([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]))
             .collect();
         // full k-means every 2 s (scene changes), otherwise a few warm-started iterations
-        let fresh = self.prev.is_none() || self.frames % 20 == 0;
+        let fresh = self.prev.is_none() || self.frames.is_multiple_of(20);
         let pal = if fresh {
             build_palette(&work, &self.fixed_lab, 8, None, 12_000)
         } else {

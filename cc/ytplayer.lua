@@ -1146,7 +1146,7 @@ local function drawInfo(d, r)
   put(t, centerX(r, #sub), r.y + 1, sub, DIM, BG)
 end
 
-local function drawProgress(d, r)
+local function drawProgress(d, r, noHit)
   local t = d.win
   local pos, dur = curPos(), S.dur
   local left, right = fmtTime(pos), fmtTime(dur)
@@ -1162,7 +1162,7 @@ local function drawProgress(d, r)
     local s = trunc(" Buffering... ", bw)
     put(t, bx + math.floor((bw - #s) / 2), r.y, s, FG, BG)
   end
-  if dur and dur > 0 then
+  if dur and dur > 0 and not noHit then
     hit(d, bx, r.y, bw, 1, function(x) seek((x - bx) / math.max(1, bw - 1) * dur) end)
   end
 end
@@ -1463,14 +1463,51 @@ local function renderDisplay(d)
   t.setVisible(false)
 end
 
--- per video frame: redraw only the picture (and the fps label), not the whole UI
+-- Copies rows of the (invisible) window buffer to the screen. Much cheaper than
+-- setVisible(true), which redraws every row of the window.
+local function flushRows(d, y1, y2)
+  local win, dev = d.win, d.dev
+  for y = math.max(1, y1), math.min(d.h, y2) do
+    dev.setCursorPos(1, y)
+    dev.blit(win.getLine(y))
+  end
+end
+
+-- per video frame: only the picture rows (+ its palette and the fps label) go to the screen
 local function renderVideoFrame(d)
   local L = d.layout
   if d.osk or d.menu or L.mini or not L.art or needRedraw then return renderDisplay(d) end
-  drawArt(d, L.art)
-  if L.header and not S.status then drawFps(d, L.header, d.headerUsed or 0, false) end
-  d.win.setVisible(true)
-  d.win.setVisible(false)
+  local win, dev, r = d.win, d.dev, L.art
+  drawArt(d, r)
+  for i = 0, 15 do
+    local c = 2 ^ i
+    dev.setPaletteColour(c, win.getPaletteColour(c))
+  end
+  flushRows(d, r.y, r.y + r.h - 1)
+  if L.header and not S.status then
+    drawFps(d, L.header, d.headerUsed or 0, false)
+    flushRows(d, L.header.y, L.header.y)
+  end
+end
+
+-- every 0.5 s while playing: only the progress row changes
+local function tickDisplay(d)
+  local L = d.layout
+  if d.osk or d.menu then return end
+  if L.mini then return renderDisplay(d) end
+  local r = L.progress
+  if r then
+    put(d.win, r.x, r.y, (" "):rep(r.w), FG, BG)
+    drawProgress(d, r, true)
+    flushRows(d, r.y, r.y)
+  end
+end
+
+local function renderTick()
+  for _, d in ipairs(displays) do
+    local ok, e = pcall(tickDisplay, d)
+    if not ok then needRedraw = true; S.status = "UI: " .. tostring(e) end
+  end
 end
 
 local function render()
@@ -1773,6 +1810,7 @@ end
 
 local function mainLoop()
   local tick = os.startTimer(0.5)
+  local tickDue = false
   render()
   while true do
     local ev = { os.pullEventRaw() }
@@ -1782,7 +1820,7 @@ local function mainLoop()
     elseif e == "timer" and ev[2] == tick then
       tick = os.startTimer(0.5)
       if S.status and os.clock() - S.statusT > (S.statusDur or 5) then S.status, S.err = nil, nil; needRedraw = true end
-      if S.playing then needRedraw = true end
+      if S.playing then tickDue = true end
     elseif e == "monitor_touch" then
       touch(ev[2], ev[3], ev[4])
     elseif e == "mouse_click" then
@@ -1824,7 +1862,8 @@ local function mainLoop()
       needRescan = true
     end
     if needRescan then rescan() end
-    if needRedraw then render() end
+    if needRedraw then render() elseif tickDue then renderTick() end
+    tickDue = false
   end
 end
 

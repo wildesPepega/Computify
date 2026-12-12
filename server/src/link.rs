@@ -132,11 +132,10 @@ pub fn parse(input: &str) -> Option<YtLink> {
         match k.as_str() {
             "v" if link.video.is_none() => link.video = Some(v.clone()),
             "list" => link.list = Some(v.clone()),
-            "t" | "start" | "time_continue" => {
-                if link.start.is_none() {
+            "t" | "start" | "time_continue"
+                if link.start.is_none() => {
                     link.start = parse_time(v).filter(|t| *t > 0.0);
                 }
-            }
             _ => {}
         }
     }
