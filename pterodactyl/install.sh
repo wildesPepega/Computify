@@ -27,8 +27,8 @@ dl() {
 
 ARCH=$(uname -m)
 case "$ARCH" in
-  x86_64)  ASSET=ccyt-server-x86_64-linux;   YTDLP_ASSET=yt-dlp_linux;          FFMPEG_ARCH=amd64; BTBN=linux64 ;;
-  aarch64) ASSET=ccyt-server-aarch64-linux;  YTDLP_ASSET=yt-dlp_linux_aarch64;  FFMPEG_ARCH=arm64; BTBN=linuxarm64 ;;
+  x86_64)  ASSET=ccyt-server-x86_64-linux;   FFMPEG_ARCH=amd64; BTBN=linux64 ;;
+  aarch64) ASSET=ccyt-server-aarch64-linux;  FFMPEG_ARCH=arm64; BTBN=linuxarm64 ;;
   *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 
@@ -65,9 +65,10 @@ fi
 chmod +x /mnt/server/ccyt-server
 
 # --------------------------------------------------------------------- yt-dlp
-echo ">> Downloading yt-dlp (${YTDLP_ASSET})"
-dl /mnt/server/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}"
-chmod +x /mnt/server/bin/yt-dlp
+# ccyt-server installs and updates the yt-dlp onedir build itself (bin/yt-dlp-dir) on start.
+# The old single-file build unpacked itself into the small /tmp tmpfs on every call and failed
+# with "[PYI-..:ERROR] Failed to extract entry", so remove it.
+rm -f /mnt/server/bin/yt-dlp
 
 # --------------------------------------------------------------------- ffmpeg
 # Primary: BtbN builds via the GitHub CDN (fast, includes libsoxr, needs only glibc >= 2.28).

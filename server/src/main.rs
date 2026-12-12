@@ -15,6 +15,7 @@ mod ccimage;
 mod link;
 mod video;
 mod ytdlp;
+mod ytdlp_update;
 
 use axum::{
     extract::{Query, State, WebSocketUpgrade},
@@ -38,6 +39,15 @@ pub struct Config {
     pub cookies: Option<String>,
     pub ytdlp_args: Vec<String>,
     pub audio_filter: String,
+    /// CCYT_YTDLP_DIR: managed yt-dlp onedir install (see ytdlp_update.rs)
+    pub ytdlp_dir: Option<String>,
+    pub ytdlp_autoupdate: bool,
+}
+
+fn in_path(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false)
 }
 
 impl Config {
@@ -53,6 +63,15 @@ impl Config {
             ytdlp: env("CCYT_YTDLP").unwrap_or_else(|| "yt-dlp".into()),
             ffmpeg,
             cookies: env("CCYT_COOKIES"),
+            // explicit dir, or bin/yt-dlp-dir when no yt-dlp is configured or on the PATH
+            ytdlp_dir: env("CCYT_YTDLP_DIR").or_else(|| {
+                (env("CCYT_YTDLP").is_none() && !in_path("yt-dlp")).then(|| "bin/yt-dlp-dir".into())
+            }),
+            // AUTO_UPDATE_YTDLP is the Pterodactyl egg variable
+            ytdlp_autoupdate: matches!(
+                env("CCYT_YTDLP_AUTOUPDATE").or(env("AUTO_UPDATE_YTDLP")).as_deref(),
+                Some("1" | "true" | "yes")
+            ),
             ytdlp_args: env("CCYT_YTDLP_ARGS")
                 .map(|s| s.split_whitespace().map(String::from).collect())
                 .unwrap_or_default(),
@@ -288,7 +307,28 @@ async fn video_stream(
 
 #[tokio::main]
 async fn main() {
-    let cfg = Config::from_env();
+    let mut cfg = Config::from_env();
+    if let Some(dir) = cfg.ytdlp_dir.clone() {
+        let mut dir = std::path::PathBuf::from(dir);
+        if dir.is_relative() {
+            if let Ok(cwd) = std::env::current_dir() {
+                dir = cwd.join(dir);
+            }
+        }
+        if cfg.ytdlp_autoupdate || !ytdlp_update::exe_path(&dir).exists() {
+            match ytdlp_update::ensure(&dir).await {
+                Ok(Some(_)) => {}
+                Ok(None) => eprintln!("[yt-dlp] up to date"),
+                Err(e) => eprintln!("[yt-dlp] install/update failed: {e:#}"),
+            }
+        }
+        if std::env::var("CCYT_YTDLP").map_or(true, |v| v.trim().is_empty()) {
+            cfg.ytdlp = ytdlp_update::exe_path(&dir).to_string_lossy().into_owned();
+        }
+        if cfg.ytdlp_autoupdate {
+            ytdlp_update::spawn_auto_update(dir);
+        }
+    }
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) ccyt-server")

@@ -41,7 +41,7 @@ Variables:
 | Variable | Meaning |
 |---|---|
 | `CCYT_TOKEN` | Optional API key. If set, the client must use `ytplayer <url> <key>`. |
-| `AUTO_UPDATE_YTDLP` | Runs `yt-dlp -U` on every start (recommended). |
+| `AUTO_UPDATE_YTDLP` | The server installs the yt-dlp onedir build into `bin/yt-dlp-dir` itself and, with this set to `1`, checks for updates on start and every 12 hours (recommended). |
 | `CCYT_COOKIES` | Path to a `cookies.txt`. Needed when YouTube says *"Sign in to confirm you're not a bot"*, which often happens on datacenter IPs. |
 | `CCYT_YTDLP_ARGS` | Extra yt-dlp arguments. |
 | `CCYT_AUDIO_FILTER` | Custom ffmpeg filter chain, for experts only. |
@@ -58,7 +58,7 @@ cargo build --release
 SERVER_PORT=8080 CCYT_TOKEN=secret ./target/release/ccyt-server
 ```
 
-More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_YTDLP` and `CCYT_FFMPEG` (paths to the binaries).
+More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_YTDLP` and `CCYT_FFMPEG` (paths to the binaries). Without `CCYT_YTDLP` and without `yt-dlp` on the `PATH`, the server installs yt-dlp into `CCYT_YTDLP_DIR` (default `bin/yt-dlp-dir`); `CCYT_YTDLP_AUTOUPDATE=1` keeps it up to date.
 
 ### API
 
