@@ -29,8 +29,8 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 ### Pterodactyl
 
 1. In the panel, go to *Admin → Nests → Import Egg* and import `pterodactyl/egg-ccyt-server.json`.
-2. Create a server with the egg. The **Git repository** variable already points to this repository.
-3. The install script builds the server with `cargo`. This needs about 1.5 GB of RAM during installation. It then downloads `yt-dlp` and a static `ffmpeg` into `bin/`.
+2. Create a server with the egg.
+3. The install script downloads the prebuilt static binary from the [latest release](https://github.com/wildesPepega/cctyt/releases/latest) (x86_64 or aarch64), plus `yt-dlp` and a static `ffmpeg` into `bin/`. No compiler is needed.
 4. Start the server. The console shows `ccyt listening on 0.0.0.0:<port>`.
 
 Variables:
@@ -42,8 +42,8 @@ Variables:
 | `CCYT_COOKIES` | Path to a `cookies.txt`. Needed when YouTube says *"Sign in to confirm you're not a bot"*, which often happens on datacenter IPs. |
 | `CCYT_YTDLP_ARGS` | Extra yt-dlp arguments. |
 | `CCYT_AUDIO_FILTER` | Custom ffmpeg filter chain, for experts only. |
-
-Instead of cloning from Git, you can also upload the project to `/src` (folders `server/` and `cc/`) or put a prebuilt `ccyt-server` in the root directory, clear `GIT_REPO` and reinstall.
+| `CCYT_VERSION` | Release to install: `latest` or a tag such as `v1.0.0`. |
+| `BUILD_FROM_SOURCE` | `1` compiles with cargo instead of downloading the binary. Needs about 1.5 GB of RAM. |
 
 ### Manual
 
@@ -122,6 +122,8 @@ set ytplayer.roles monitor_0=now,monitor_1=list    -- roles: full | now | list |
 - **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle).
 
 ## Development
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) as static musl binaries for x86_64 and aarch64. Push a tag such as `v1.0.1` to publish a new release.
 
 ```sh
 cd server && cargo test --release    # image renderer test
