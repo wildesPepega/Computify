@@ -38,6 +38,24 @@ settings.define("ytplayer.hidequeue", { description = "Displays with a hidden qu
 
 local args = { ... }
 
+-- Private chat message via an Advanced Peripherals Chat Box. Returns ok, error.
+-- 0.7: sendMessageToPlayer(msg, player, prefix). 0.8+: that function is gone, the target is
+-- the `player` option of sendMessage. Only use the option form when the old function is
+-- missing: in 0.7 sendMessage has positional arguments and would broadcast to everyone.
+local function sendPrivate(box, text, player)
+  if box.sendMessageToPlayer then
+    local ok, res, err = pcall(box.sendMessageToPlayer, text, player, "cctyt")
+    if ok and res then return true end
+    return false, tostring(ok and err or res)
+  end
+  if box.sendMessage then
+    local ok, res, err = pcall(box.sendMessage, text, { player = player, prefix = "cctyt" })
+    if ok and res then return true end
+    return false, tostring(ok and err or res)
+  end
+  return false, "chat box has no known send function"
+end
+
 -- --------------------------------------------------------- Stereo setup ----
 local function parseSpeakerRoles()
   local out = {}
@@ -101,8 +119,8 @@ if args[1] == "webtest" then
   print("Chat Box: " .. (bt or "NOT FOUND"))
   if box then
     print("  methods: " .. table.concat(peripheral.getMethods(peripheral.getName(box)) or {}, " "))
-    local ok, r1, r2 = pcall(box.sendMessageToPlayer, "cctyt test message", name, "cctyt")
-    print("  sendMessageToPlayer -> ok=" .. tostring(ok) .. " result=" .. tostring(r1) .. " " .. tostring(r2))
+    local ok, why = sendPrivate(box, "cctyt test message (only you can see this)", name)
+    print("  private message -> " .. (ok and "sent" or ("FAILED: " .. tostring(why))))
   end
   local wl = settings.get("ytplayer.webusers") or ""
   print("Whitelist (ytplayer.webusers): " .. (wl ~= "" and wl or "(everyone)"))
@@ -1730,9 +1748,9 @@ local function deliverCode(player, code)
   local label = os.getComputerLabel() or ("Computer " .. os.getComputerID())
   if box then
     local text = "Web login code for " .. label .. ": " .. code .. " (5 min). Ignore it if you did not request it."
-    local ok, res = pcall(box.sendMessageToPlayer, text, player, "cctyt")
-    if ok and res then return true end
-    return false, "chat box: " .. tostring(res)
+    local ok, why = sendPrivate(box, text, player)
+    if ok then return true end
+    return false, "chat box: " .. tostring(why)
   end
   if not det then return false, "no chat box / player detector" end
   -- no chat box: the player is nearby, show the code on the screens for a minute
