@@ -160,6 +160,7 @@ local S = {
 }
 
 local displays, displayByName, speakers = {}, {}, {}
+local TERM = term.current()
 local needRedraw, needRescan = true, false
 local jobs = {}
 
@@ -938,7 +939,9 @@ local function rescan()
     displayByName[name] = d
   end
 
-  add("term", term.native(), true, "full", nil)
+  -- term.current(), not term.native(): on Advanced Computers the shell runs inside a
+  -- multishell window; drawing around it left stale text in the shell after exit
+  add("term", TERM, true, "full", nil)
   for _, m in ipairs(mons) do
     add(m.name, m.dev, false, m.role, chooseScale(m.bw, m.bh, m.role, not hidden[m.name]))
   end
@@ -1872,14 +1875,21 @@ local function restore()
   stopSpeakers()
   for _, d in ipairs(displays) do
     pcall(function()
-      d.dev.setBackgroundColour(colours.black)
-      d.dev.clear()
       for i = 0, 15 do d.dev.setPaletteColour(2 ^ i, term.nativePaletteColour(2 ^ i)) end
+      d.dev.setBackgroundColour(colours.black)
+      d.dev.setTextColour(colours.white)
+      d.dev.clear()
       if not d.isTerm then d.dev.setTextScale(1) end
     end)
   end
-  term.setCursorPos(1, 1)
-  term.setTextColour(colours.white)
+  -- the shell's own terminal: clean state, no leftovers of the player UI
+  term.redirect(TERM)
+  for i = 0, 15 do TERM.setPaletteColour(2 ^ i, term.nativePaletteColour(2 ^ i)) end
+  TERM.setBackgroundColour(colours.black)
+  TERM.setTextColour(colours.white)
+  TERM.clear()
+  TERM.setCursorPos(1, 1)
+  TERM.setCursorBlink(true)
 end
 
 math.randomseed(os.epoch("utc"))
