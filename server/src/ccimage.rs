@@ -159,10 +159,17 @@ fn fit_image(img: &RgbImage, pw: u32, ph: u32, fit: Fit, bg: u32) -> RgbImage {
 // ------------------------------------------------------------------ Palette --
 
 /// k-means in OKLab. `fixed[i] = Some(lab)` -> slot is fixed (UI colour).
-fn build_palette(pixels: &[Lab], fixed: &[Option<Lab>; 16], iters: usize) -> [Lab; 16] {
+/// `init`: previous palette as warm start (video: faster and less flicker between frames).
+fn build_palette(
+    pixels: &[Lab],
+    fixed: &[Option<Lab>; 16],
+    iters: usize,
+    init: Option<&[Lab; 16]>,
+    max_samples: usize,
+) -> [Lab; 16] {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let sample: Vec<Lab> = if pixels.len() > 40_000 {
-        (0..40_000).map(|_| pixels[rng.below(pixels.len())]).collect()
+    let sample: Vec<Lab> = if pixels.len() > max_samples {
+        (0..max_samples).map(|_| pixels[rng.below(pixels.len())]).collect()
     } else {
         pixels.to_vec()
     };
@@ -176,7 +183,10 @@ fn build_palette(pixels: &[Lab], fixed: &[Option<Lab>; 16], iters: usize) -> [La
         .map(|p| fixed_c.iter().map(|c| dist(p, c)).fold(f32::MAX, f32::min).min(10.0))
         .collect();
     let mut centers: Vec<Lab> = Vec::with_capacity(k);
-    for _ in 0..k {
+    if let Some(prev) = init {
+        centers.extend(free_slots.iter().map(|&s| prev[s]));
+    }
+    while centers.len() < k {
         let total: f64 = d.iter().map(|&v| v as f64).sum();
         let idx = if total <= 0.0 {
             rng.below(sample.len())
@@ -259,45 +269,25 @@ fn build_palette(pixels: &[Lab], fixed: &[Option<Lab>; 16], iters: usize) -> [La
 /// Floyd-Steinberg targets relative to the sub-pixel: (dy, dx, weight)
 const FS: [(i32, i32, f32); 4] = [(0, 1, 7.0 / 16.0), (1, -1, 3.0 / 16.0), (1, 0, 5.0 / 16.0), (1, 1, 1.0 / 16.0)];
 
-pub fn render(
-    src: &DynamicImage,
-    w: u32,
-    h: u32,
-    fixed_hex: &[Option<u32>; 16],
-    fit: Fit,
-    bg_slot: usize,
-    dither: f32,
-    trim: bool,
-) -> Rendered {
-    let mut rgb = src.to_rgb8();
-    if trim {
-        rgb = trim_borders(rgb, 18);
-    }
-    let (pw, ph) = (w * 2, h * 3);
-    let bg = fixed_hex[bg_slot.min(15)].unwrap_or(0);
-    let img = fit_image(&rgb, pw, ph, fit, bg);
-
-    let mut work: Vec<Lab> = img
-        .pixels()
-        .map(|p| rgb_to_oklab([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]))
-        .collect();
-    let mut fixed_lab = [None; 16];
-    for i in 0..16 {
-        fixed_lab[i] = fixed_hex[i].map(|h| rgb_to_oklab(hex_to_rgb(h)));
-    }
-    let pal = build_palette(&work, &fixed_lab, 16);
-
-    let (pwi, phi) = (pw as usize, ph as usize);
-    let mut out = vec![0u8; pwi * phi];
-    let mut pairs = Vec::with_capacity(120);
+/// All 120 unordered colour pairs.
+fn pairs() -> Vec<(u8, u8)> {
+    let mut v = Vec::with_capacity(120);
     for i in 0..16u8 {
         for j in (i + 1)..16u8 {
-            pairs.push((i, j));
+            v.push((i, j));
         }
     }
+    v
+}
 
-    for cy in 0..h as usize {
-        for cx in 0..w as usize {
+/// Quantises the sub-pixels to palette indices: per cell the best colour pair,
+/// then Floyd-Steinberg error diffusion that respects the 2-colour rule.
+fn quantize(work: &mut [Lab], w: usize, h: usize, pal: &[Lab; 16], dither: f32) -> Vec<u8> {
+    let (pwi, phi) = (w * 2, h * 3);
+    let mut out = vec![0u8; pwi * phi];
+    let pairs = pairs();
+    for cy in 0..h {
+        for cx in 0..w {
             // optimal colour pair for the 6 sub-pixels (including diffused error)
             let mut dmat = [[0f32; 16]; 6];
             for k in 0..6 {
@@ -344,35 +334,142 @@ pub fn render(
             }
         }
     }
+    out
+}
 
+/// One text cell: (teletext bits 0..31, fg palette index, bg palette index)
+fn cell(out: &[u8], w: usize, cx: usize, cy: usize) -> (usize, u8, u8) {
+    let pwi = w * 2;
+    let px = |k: usize| out[(cy * 3 + k / 2) * pwi + cx * 2 + k % 2];
+    let back = px(5); // bottom-right sub-pixel is always the background
+    let mut fore = back;
+    let mut bits = 0usize;
+    for k in 0..5 {
+        if px(k) != back {
+            fore = px(k);
+            bits |= 1 << k;
+        }
+    }
+    (bits, fore, back)
+}
+
+fn palette_hex(pal: &[Lab; 16], fixed_hex: &[Option<u32>; 16]) -> Vec<u32> {
     let mut palette: Vec<u32> = pal.iter().map(|&c| rgb_to_hex(oklab_to_rgb(c))).collect();
     for i in 0..16 {
         if let Some(hx) = fixed_hex[i] {
             palette[i] = hx; // fixed slots exactly (no rounding errors)
         }
     }
+    palette
+}
+
+fn fixed_to_lab(fixed_hex: &[Option<u32>; 16]) -> [Option<Lab>; 16] {
+    let mut fixed_lab = [None; 16];
+    for i in 0..16 {
+        fixed_lab[i] = fixed_hex[i].map(|h| rgb_to_oklab(hex_to_rgb(h)));
+    }
+    fixed_lab
+}
+
+pub fn render(
+    src: &DynamicImage,
+    w: u32,
+    h: u32,
+    fixed_hex: &[Option<u32>; 16],
+    fit: Fit,
+    bg_slot: usize,
+    dither: f32,
+    trim: bool,
+) -> Rendered {
+    let mut rgb = src.to_rgb8();
+    if trim {
+        rgb = trim_borders(rgb, 18);
+    }
+    let (pw, ph) = (w * 2, h * 3);
+    let bg = fixed_hex[bg_slot.min(15)].unwrap_or(0);
+    let img = fit_image(&rgb, pw, ph, fit, bg);
+
+    let mut work: Vec<Lab> = img
+        .pixels()
+        .map(|p| rgb_to_oklab([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]))
+        .collect();
+    let pal = build_palette(&work, &fixed_to_lab(fixed_hex), 16, None, 40_000);
+    let out = quantize(&mut work, w as usize, h as usize, &pal, dither);
 
     let mut rows = Vec::with_capacity(h as usize);
     for cy in 0..h as usize {
         let (mut t, mut f, mut b) = (String::new(), String::new(), String::new());
         for cx in 0..w as usize {
-            let px = |k: usize| out[(cy * 3 + k / 2) * pwi + cx * 2 + k % 2];
-            let back = px(5); // bottom-right sub-pixel is always the background
-            let mut fore = back;
-            let mut bits = 0usize;
-            for k in 0..5 {
-                if px(k) != back {
-                    fore = px(k);
-                    bits |= 1 << k;
-                }
-            }
+            let (bits, fore, back) = cell(&out, w as usize, cx, cy);
             t.push(B32[bits] as char);
             f.push(HEX[fore as usize] as char);
             b.push(HEX[back as usize] as char);
         }
         rows.push([t, f, b]);
     }
-    Rendered { w, h, palette, rows }
+    Rendered { w, h, palette: palette_hex(&pal, fixed_hex), rows }
+}
+
+/// Converts video frames (raw RGB24, (w*2) x (h*3) pixels) into a compact binary frame:
+///   48 bytes palette (16 x RGB), then per row: w bytes text (chars 128..159),
+///   w bytes fg (hex digits), w bytes bg (hex digits) -> ready for term.blit.
+/// The palette of the previous frame is the warm start for the next one.
+pub struct VideoRenderer {
+    w: usize,
+    h: usize,
+    fixed_hex: [Option<u32>; 16],
+    fixed_lab: [Option<Lab>; 16],
+    dither: f32,
+    prev: Option<[Lab; 16]>,
+    frames: u64,
+}
+
+impl VideoRenderer {
+    pub fn new(w: usize, h: usize, fixed_hex: [Option<u32>; 16], dither: f32) -> Self {
+        Self { w, h, fixed_lab: fixed_to_lab(&fixed_hex), fixed_hex, dither, prev: None, frames: 0 }
+    }
+
+    pub fn frame_bytes(&self) -> usize {
+        self.w * 2 * self.h * 3 * 3
+    }
+
+    pub fn render(&mut self, rgb: &[u8]) -> Vec<u8> {
+        let mut work: Vec<Lab> = rgb
+            .chunks_exact(3)
+            .map(|p| rgb_to_oklab([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]))
+            .collect();
+        // full k-means every 2 s (scene changes), otherwise a few warm-started iterations
+        let fresh = self.prev.is_none() || self.frames % 20 == 0;
+        let pal = if fresh {
+            build_palette(&work, &self.fixed_lab, 8, None, 12_000)
+        } else {
+            build_palette(&work, &self.fixed_lab, 3, self.prev.as_ref(), 8_000)
+        };
+        self.prev = Some(pal);
+        self.frames += 1;
+        let out = quantize(&mut work, self.w, self.h, &pal, self.dither);
+
+        let mut buf = Vec::with_capacity(48 + self.w * self.h * 3);
+        for c in palette_hex(&pal, &self.fixed_hex) {
+            buf.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8]);
+        }
+        let (mut t, mut f, mut b) = (Vec::new(), Vec::new(), Vec::new());
+        for cy in 0..self.h {
+            t.clear();
+            f.clear();
+            b.clear();
+            for cx in 0..self.w {
+                let (bits, fore, back) = cell(&out, self.w, cx, cy);
+                t.push(128 + bits as u8);
+                f.push(HEX[fore as usize]);
+                b.push(HEX[back as usize]);
+            }
+            buf.extend_from_slice(&t);
+            buf.extend_from_slice(&f);
+            buf.extend_from_slice(&b);
+        }
+        buf
+    }
 }
 
 #[cfg(test)]

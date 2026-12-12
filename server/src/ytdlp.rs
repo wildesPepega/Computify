@@ -165,23 +165,29 @@ impl YtDlp {
     }
 
     /// Direct audio URL (bestaudio) + headers. Cached (YouTube URLs expire after ~6 h).
-    pub async fn stream_info(&self, id: &str, fresh: bool) -> Result<StreamInfo> {
+    /// `video`: low-resolution video-only stream (for monitor playback) instead of audio.
+    pub async fn stream_info(&self, id: &str, fresh: bool, video: bool) -> Result<StreamInfo> {
         let ttl = Duration::from_secs(30 * 60);
+        let key = if video { format!("v:{id}") } else { id.to_string() };
         if !fresh {
-            if let Some((t, si)) = self.stream_cache.lock().unwrap().get(id) {
+            if let Some((t, si)) = self.stream_cache.lock().unwrap().get(&key) {
                 if t.elapsed() < ttl {
                     return Ok(si.clone());
                 }
             }
         }
         let url = format!("https://www.youtube.com/watch?v={id}");
-        let v = self
-            .run_json(&["-f", "bestaudio/best", "--no-playlist", "--", &url])
-            .await?;
+        // monitors show at most ~330x240 sub-pixels: 360p is plenty, H.264 decodes fastest
+        let format = if video {
+            "bestvideo[height<=360][vcodec^=avc1]/bestvideo[height<=360]/best[height<=360]/worstvideo/worst"
+        } else {
+            "bestaudio/best"
+        };
+        let v = self.run_json(&["-f", format, "--no-playlist", "--", &url]).await?;
         let stream_url = v
             .get("url")
             .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("no audio stream found"))?
+            .ok_or_else(|| anyhow!(if video { "no video stream found" } else { "no audio stream found" }))?
             .to_string();
         let headers = v
             .get("http_headers")
@@ -195,12 +201,14 @@ impl YtDlp {
         let si = StreamInfo { url: stream_url, headers, duration: v.get("duration").and_then(Value::as_f64) };
         let mut cache = self.stream_cache.lock().unwrap();
         cache.retain(|_, (t, _)| t.elapsed() < ttl);
-        cache.insert(id.to_string(), (Instant::now(), si.clone()));
+        cache.insert(key, (Instant::now(), si.clone()));
         Ok(si)
     }
 
     pub fn forget(&self, id: &str) {
-        self.stream_cache.lock().unwrap().remove(id);
+        let mut cache = self.stream_cache.lock().unwrap();
+        cache.remove(id);
+        cache.remove(&format!("v:{id}"));
     }
 }
 

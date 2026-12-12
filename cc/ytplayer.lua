@@ -19,6 +19,9 @@ settings.define("ytplayer.key", { description = "API key (CCYT_TOKEN)", type = "
 settings.define("ytplayer.volume", { description = "Volume 0..3", type = "number", default = 1 })
 settings.define("ytplayer.scale", { description = "Monitor text scale (auto or 0.5..5)", type = "string", default = "auto" })
 settings.define("ytplayer.roles", { description = "Monitor roles, e.g. monitor_0=now,monitor_1=list", type = "string", default = "" })
+settings.define("ytplayer.video", { description = "Show the video on the largest cover screen", type = "boolean", default = true })
+settings.define("ytplayer.fps", { description = "Video frames per second (1..20)", type = "number", default = 10 })
+settings.define("ytplayer.videooffset", { description = "Video delay in seconds vs. audio (+ = later)", type = "number", default = 0 })
 settings.define("ytplayer.hidequeue", { description = "Displays with a hidden queue (set via the Queue button)", type = "string", default = "" })
 
 local args = { ... }
@@ -66,6 +69,7 @@ local S = {
   startAt = 0, dur = nil, t0 = nil, p0 = 0, pmax = 0,
   volume = settings.get("ytplayer.volume") or 1,
   loop = "off", shuffle = false,
+  video = settings.get("ytplayer.video") ~= false,
   results = {}, query = "", tab = "queue",
   gen = 0, buffering = false, status = nil, statusT = 0, err = nil,
 }
@@ -729,6 +733,28 @@ local function centerX(r, len) return r.x + math.max(0, math.floor((r.w - len) /
 
 local function drawArt(d, r)
   local t = d.win
+  local track = S.queue[S.idx]
+  local v = d.videoFrame
+  if S.video and v and track and d.videoKey == (track.id .. "|" .. r.w .. "x" .. r.h) then
+    -- video frame: 48 bytes palette, then per row w bytes text, w fg, w bg (blit-ready)
+    local byte = string.byte
+    for i = 0, 15 do
+      local r8, g8, b8 = byte(v, i * 3 + 1, i * 3 + 3)
+      t.setPaletteColour(2 ^ i, r8 * 65536 + g8 * 256 + b8)
+    end
+    local w3 = r.w * 3
+    for row = 0, r.h - 1 do
+      local off = 48 + row * w3
+      t.setCursorPos(r.x, r.y + row)
+      t.blit(v:sub(off + 1, off + r.w), v:sub(off + r.w + 1, off + 2 * r.w), v:sub(off + 2 * r.w + 1, off + w3))
+    end
+    d.videoPalette = true
+    return
+  end
+  if d.videoPalette then -- back from video to the cover: restore its palette
+    d.videoPalette = false
+    applyPalette(t, d.art and d.art.palette)
+  end
   local a = d.art
   if a and a.w <= r.w and a.h <= r.h then -- old cover of another size is not drawn while the new one loads
     local ox = r.x + math.floor((r.w - a.w) / 2)
@@ -818,6 +844,13 @@ local function controlButtons()
         dirty()
       end, 2, S.loop ~= "off" },
     { "Shuf", function() S.shuffle = not S.shuffle; dirty() end, 2, S.shuffle },
+    { "Vid", function()
+        S.video = not S.video
+        settings.set("ytplayer.video", S.video)
+        settings.save()
+        os.queueEvent("ytp_video")
+        dirty()
+      end, 2, S.video },
   }
 end
 
@@ -1038,6 +1071,96 @@ local function render()
   end
 end
 
+-- ------------------------------------------------------------------ Video --
+-- The video runs on the colour screen with the largest cover area only (one stream).
+local function videoTarget()
+  local best, area = nil, 0
+  for _, d in ipairs(displays) do
+    local r = d.layout.art
+    if d.color and r and r.w * r.h > area and 48 + r.w * r.h * 3 <= 128 * 1024 - 256 then
+      best, area = d, r.w * r.h
+    end
+  end
+  return best
+end
+
+-- Returns "eof", "abort" or "error"
+local function streamVideo(track, d, gen)
+  local r = d.layout.art
+  local key = track.id .. "|" .. r.w .. "x" .. r.h
+  local fps = clamp(math.floor(tonumber(settings.get("ytplayer.fps")) or 10), 1, 20)
+  local offset = tonumber(settings.get("ytplayer.videooffset")) or 0
+  local start = curPos() + (S.t0 and 0.5 or 0) -- connecting takes a moment while audio runs
+  local url = WS_SERVER .. "/api/video" .. query({
+    id = track.id, start = string.format("%.2f", start), w = r.w, h = r.h, fps = fps,
+    fixed = FIXED_PARAM, bg = "f",
+  })
+  local ws = http.websocket(url)
+  if not ws then return "error" end
+  local function valid()
+    return S.gen == gen and S.video and displayByName[d.name] == d and d.layout.art
+      and d.layout.art.w == r.w and d.layout.art.h == r.h
+  end
+
+  local ok, res = pcall(function()
+    local first = ws.receive(30)
+    if not valid() then return "abort" end
+    local meta = first and textutils.unserialiseJSON(first)
+    if type(meta) ~= "table" or meta.type ~= "meta" then return "error" end
+    local frames, nextK, eof = {}, 0, false
+    for _ = 1, math.min(fps * 2, 20) do ws.send("n") end -- buffer ~2 s ahead
+    local timer = os.startTimer(0)
+    while true do
+      local ev = { os.pullEvent() }
+      if not valid() then return "abort" end
+      if ev[1] == "websocket_message" and ev[2] == url then
+        if ev[4] then
+          frames[#frames + 1] = { k = nextK, data = ev[3] }
+          nextK = nextK + 1
+        else
+          local m = textutils.unserialiseJSON(ev[3]) or {}
+          if m.type == "eof" then eof = true elseif m.type == "error" then return "error" end
+        end
+      elseif ev[1] == "websocket_closed" and ev[2] == url then
+        eof = true
+      elseif ev[1] == "timer" and ev[2] == timer then
+        timer = os.startTimer(1 / fps)
+        -- frame k belongs to start + k / fps; show the newest one that is due, drop late ones
+        local due = math.floor((curPos() - offset - start) * fps)
+        local show
+        while frames[1] and frames[1].k <= due do
+          show = table.remove(frames, 1)
+          if not eof then ws.send("n") end
+        end
+        if show then
+          d.videoFrame, d.videoKey = show.data, key
+          renderDisplay(d)
+        end
+        if eof and #frames == 0 then return "eof" end
+      end
+    end
+  end)
+  pcall(ws.close)
+  if not ok then return "error" end
+  return res
+end
+
+local function videoLoop()
+  while true do
+    local track = S.queue[S.idx]
+    local d = videoTarget()
+    if S.video and S.playing and track and d and not track.noVideo and #speakers > 0 then
+      local res = streamVideo(track, d, S.gen)
+      if res == "error" then track.noVideo = true end -- keep the cover for this track
+      if res ~= "abort" then
+        repeat local e = os.pullEvent() until e == "ytp_ctl" or e == "ytp_art" or e == "ytp_video"
+      end
+    else
+      repeat local e = os.pullEvent() until e == "ytp_ctl" or e == "ytp_art" or e == "ytp_video"
+    end
+  end
+end
+
 -- ----------------------------------------------------------- Input ----------
 local function touch(name, x, y)
   local d = displayByName[name]
@@ -1134,7 +1257,7 @@ math.randomseed(os.epoch("utc"))
 term.setCursorBlink(false)
 rescan()
 
-local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop)
+local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop)
 restore()
 if not ok and err ~= "Terminated" then printError(err) end
 print("YT-Player stopped.")

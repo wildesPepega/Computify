@@ -25,6 +25,8 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 - For every cell it tests all 120 colour pairs and picks the best one.
 - Floyd-Steinberg dithering respects the 2-colours-per-cell rule.
 
+**Video.** The video can play on the screen with the largest cover area, synced to the audio. The server fetches a 360p video-only stream, lets ffmpeg output frames at the chosen frame rate and converts every frame with the same cover pipeline. Each frame's palette starts from the previous one, which is faster and flickers less. Frames are sent as blit-ready binary data, so Lua does no conversion. The client aligns every frame to the audio clock and drops late frames.
+
 ## Server
 
 ### Pterodactyl
@@ -67,6 +69,7 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly. |
 | `GET /api/thumb?id=..&w=..&h=..&fixed=f:111111,0:f0f0f0&fit=contain\|cover&dither=0.85` | Cover for `w`×`h` text cells: `{palette:[16], rows:[[text,fg,bg]]}`. `text` is base32-encoded, character = `128 + tonumber(c, 32)`. |
 | `WS /api/stream?id=..&start=0&chunk=16384` | Pull protocol: the server first sends `{"type":"meta",...}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128). At the end the server sends `{"type":"eof"}`. |
+| `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `start + k / fps`. |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
 
 If a token is set, every `/api` call needs `?key=<token>` or the `X-CCYT-Key` header.
@@ -117,6 +120,9 @@ Options:
 set ytplayer.scale 1                               -- fixed text scale instead of auto
 set ytplayer.roles monitor_0=now,monitor_1=list    -- roles: full | now | list | art
 set ytplayer.hidequeue monitor_0                   -- screens with hidden queue (normally set via the Queue button)
+set ytplayer.video false                           -- video off (normally set via the Vid button)
+set ytplayer.fps 10                                -- video frame rate, 1-20
+set ytplayer.videooffset 0.2                       -- shift the video vs. the audio in seconds (+ = later)
 ```
 
 ### Controls
@@ -124,7 +130,7 @@ set ytplayer.hidequeue monitor_0                   -- screens with hidden queue 
 - **Touch and mouse:** tap a track to play it, `x` removes it. Tap a search result (or its `+`) to add it to the queue, `►` plays it right away. Tap the progress bar to seek.
 - **Links:** paste or type any YouTube link and press `Enter` (or OK on the on-screen keyboard). Supported: `youtu.be/…`, `youtube.com/watch?v=…`, `/shorts/…`, `/live/…`, `/embed/…`, `m.` and `music.youtube.com`, links without `https://`, bare video IDs and playlists (`list=…`). Timestamps (`t=90`, `t=1m30s`, `start=…`, `#t=…`) start the track at that position. A playlist link with a video (`watch?v=…&list=…`) starts at that video.
 - **Keyboard on the computer:** type to search, `Enter` searches or loads a link, `Tab` switches the view, `←`/`→` seeks ±10 s, `↑`/`↓` scrolls, Space (with an empty search) pauses.
-- **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle).
+- **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle), `Vid` (video on/off).
 
 ## Development
 

@@ -80,7 +80,7 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, id: String, start: 
     let mut duration = None;
     let mut last_err = String::new();
     for attempt in 0..2 {
-        let si = match state.yt.stream_info(&id, attempt > 0).await {
+        let si = match state.yt.stream_info(&id, attempt > 0, false).await {
             Ok(si) => si,
             Err(e) => {
                 last_err = e.to_string();

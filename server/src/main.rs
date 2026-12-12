@@ -7,11 +7,13 @@
 //!   GET /api/thumb?id=..&w=..&h=..&fixed=f:0f0f0f,0:f0f0f0&fit=contain|cover&dither=0.85
 //!                                          -> {"w","h","palette":[16],"rows":[[text,fg,bg]]}
 //!   WS  /api/stream?id=..&start=0&chunk=16384   (see audio.rs)
+//!   WS  /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5   (see video.rs)
 //!   GET /ytplayer.lua                      -> CC client with the server URL pre-filled (no key)
 
 mod audio;
 mod ccimage;
 mod link;
+mod video;
 mod ytdlp;
 
 use axum::{
@@ -253,6 +255,37 @@ async fn stream(
         .on_upgrade(move |sock| audio::handle(sock, s, id, start, chunk)))
 }
 
+async fn video_stream(
+    State(s): State<Arc<AppState>>,
+    Query(q): Params,
+    h: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    auth(&s, &q, &h)?;
+    let id = q.get("id").filter(|v| ytdlp::valid_id(v)).ok_or_else(|| bad("invalid id"))?.clone();
+    let w: usize = num(&q, "w", 0);
+    let hh: usize = num(&q, "h", 0);
+    if w == 0 || hh == 0 || 48 + w * hh * 3 > video::MAX_FRAME_BYTES {
+        return Err(bad("invalid w/h (frame must fit into 128 KiB)"));
+    }
+    let fixed = parse_fixed(&q.get("fixed").cloned().unwrap_or_default())?;
+    if fixed.iter().flatten().count() > 14 {
+        return Err(bad("at most 14 fixed colours"));
+    }
+    let bg_slot = q.get("bg").and_then(|v| usize::from_str_radix(v, 16).ok()).unwrap_or(15).min(15);
+    let params = video::VideoParams {
+        id,
+        start: num(&q, "start", 0.0f64).max(0.0),
+        w,
+        h: hh,
+        fps: num(&q, "fps", 10u32).clamp(1, 20),
+        bg: fixed[bg_slot].unwrap_or(0),
+        fixed,
+        dither: num(&q, "dither", 0.5f32).clamp(0.0, 1.0),
+    };
+    Ok(ws.max_message_size(1 << 16).on_upgrade(move |sock| video::handle(sock, s, params)))
+}
+
 #[tokio::main]
 async fn main() {
     let cfg = Config::from_env();
@@ -276,6 +309,7 @@ async fn main() {
         .route("/api/resolve", get(resolve))
         .route("/api/thumb", get(thumb))
         .route("/api/stream", get(stream))
+        .route("/api/video", get(video_stream))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await.expect("failed to bind");
