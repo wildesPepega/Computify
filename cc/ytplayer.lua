@@ -1658,16 +1658,39 @@ local function webAllowed(name)
   return false
 end
 
+-- Advanced Peripherals renamed its types (playerDetector -> player_detector, ...)
+local function findAny(...)
+  for _, t in ipairs({ ... }) do
+    local p = peripheral.find(t)
+    if p then return p end
+  end
+end
+
+local function playerNear(det, range, player)
+  if det.isPlayerInRange then
+    local ok, near = pcall(det.isPlayerInRange, range, player)
+    if ok then return near == true end
+  end
+  if det.getPlayersInRange then
+    local ok, list = pcall(det.getPlayersInRange, range)
+    if ok and type(list) == "table" then
+      for _, n in ipairs(list) do
+        if type(n) == "string" and n:lower() == player:lower() then return true end
+      end
+    end
+  end
+  return false
+end
+
 -- returns ok, reason
 local function deliverCode(player, code)
   if not webAllowed(player) then return false, "not whitelisted" end
-  local det = peripheral.find("playerDetector")
+  local det = findAny("player_detector", "playerDetector")
   if det then
     local range = tonumber(settings.get("ytplayer.webrange")) or 16
-    local ok, near = pcall(det.isPlayerInRange, range, player)
-    if not ok or not near then return false, "not nearby" end
+    if not playerNear(det, range, player) then return false, "not nearby" end
   end
-  local box = peripheral.find("chatBox")
+  local box = findAny("chat_box", "chatBox")
   local label = os.getComputerLabel() or ("Computer " .. os.getComputerID())
   if box then
     local text = "Web login code for " .. label .. ": " .. code .. " (5 min). Ignore it if you did not request it."
