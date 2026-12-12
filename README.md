@@ -27,6 +27,10 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Video.** The video can play on the screen with the largest cover area, synced to the audio. The server fetches a 360p video-only stream, lets ffmpeg output frames at the chosen frame rate and converts every frame with the same cover pipeline. Each frame's palette starts from the previous one, which is faster and flickers less. Frames are sent as blit-ready binary data, so Lua does no conversion. The client aligns every frame to the audio clock and drops late frames.
 
+**Volume above 100 %.** Minecraft clamps a sound's gain to 1, so speaker volumes above 1 only make it audible further away. Above 100 % the client therefore amplifies the samples itself, with a soft limiter instead of hard clipping.
+
+**Spatial sound.** Speakers in CC always play positionally; a fully non-positional mode does not exist. With spatial sound off, the speakers play at maximum range (48 blocks) so loudness barely drops with distance, and the volume is applied to the samples instead. Left/right panning remains (Minecraft's *Directional Audio* option affects it; several speakers around the room help).
+
 ## Server
 
 ### Pterodactyl
@@ -121,7 +125,8 @@ set ytplayer.scale 1                               -- fixed text scale instead o
 set ytplayer.roles monitor_0=now,monitor_1=list    -- roles: full | now | list | art
 set ytplayer.hidequeue monitor_0                   -- screens with hidden queue (normally set via the Queue button)
 set ytplayer.video false                           -- video off (normally set via the Vid button)
-set ytplayer.fps 10                                -- video frame rate, 1-20
+set ytplayer.fps 20                                -- video frame rate, 1-20 (Minecraft runs 20 ticks/s, so 20 is the limit)
+set ytplayer.spatial false                         -- spatial sound off (normally via the 3D button or by tapping the volume)
 set ytplayer.videooffset 0.2                       -- shift the video vs. the audio in seconds (+ = later)
 ```
 
@@ -130,7 +135,7 @@ set ytplayer.videooffset 0.2                       -- shift the video vs. the au
 - **Touch and mouse:** tap a track to play it, `x` removes it. Tap a search result (or its `+`) to add it to the queue, `►` plays it right away. Tap the progress bar to seek.
 - **Links:** paste or type any YouTube link and press `Enter` (or OK on the on-screen keyboard). Supported: `youtu.be/…`, `youtube.com/watch?v=…`, `/shorts/…`, `/live/…`, `/embed/…`, `m.` and `music.youtube.com`, links without `https://`, bare video IDs and playlists (`list=…`). Timestamps (`t=90`, `t=1m30s`, `start=…`, `#t=…`) start the track at that position. A playlist link with a video (`watch?v=…&list=…`) starts at that video.
 - **Keyboard on the computer:** type to search, `Enter` searches or loads a link, `Tab` switches the view, `←`/`→` seeks ±10 s, `↑`/`↓` scrolls, Space (with an empty search) pauses.
-- **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle), `Vid` (video on/off).
+- **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle), `3D` (spatial sound on/off, also by tapping the volume in the header), `Vid` (video on/off). The header shows the measured video frame rate in the middle; tap it to switch between 5/10/15/20 fps.
 
 ## Development
 

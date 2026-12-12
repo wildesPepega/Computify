@@ -20,7 +20,8 @@ settings.define("ytplayer.volume", { description = "Volume 0..3", type = "number
 settings.define("ytplayer.scale", { description = "Monitor text scale (auto or 0.5..5)", type = "string", default = "auto" })
 settings.define("ytplayer.roles", { description = "Monitor roles, e.g. monitor_0=now,monitor_1=list", type = "string", default = "" })
 settings.define("ytplayer.video", { description = "Show the video on the largest cover screen", type = "boolean", default = true })
-settings.define("ytplayer.fps", { description = "Video frames per second (1..20)", type = "number", default = 10 })
+settings.define("ytplayer.fps", { description = "Video frames per second (1..20, Minecraft runs 20 ticks/s)", type = "number", default = 20 })
+settings.define("ytplayer.spatial", { description = "Positional speaker sound (false = same loudness further away)", type = "boolean", default = true })
 settings.define("ytplayer.videooffset", { description = "Video delay in seconds vs. audio (+ = later)", type = "number", default = 0 })
 settings.define("ytplayer.hidequeue", { description = "Displays with a hidden queue (set via the Queue button)", type = "string", default = "" })
 
@@ -70,6 +71,8 @@ local S = {
   volume = settings.get("ytplayer.volume") or 1,
   loop = "off", shuffle = false,
   video = settings.get("ytplayer.video") ~= false,
+  spatial = settings.get("ytplayer.spatial") ~= false,
+  vfps = nil, -- measured video frame rate (shown in the header)
   results = {}, query = "", tab = "queue",
   gen = 0, buffering = false, status = nil, statusT = 0, err = nil,
 }
@@ -298,6 +301,7 @@ local function doSearch(q)
     local list = cleanTracks(res.results)
     if res.kind == "link" then -- the server recognised a video/playlist link
       addTracks(list, false, (tonumber(res.start_index) or 0) + 1)
+      if (S.query:gsub("^%s+", ""):gsub("%s+$", "")) == q then S.query = "" end -- clear the input
       S.tab = "queue"
       if #list == 1 then
         setStatus("Added: " .. trunc(list[1].title, 40))
@@ -318,11 +322,43 @@ local function stopSpeakers()
   for _, s in ipairs(speakers) do pcall(s.stop) end
 end
 
+-- Minecraft clamps a sound's gain to 1: speaker volumes above 1 only make it audible further
+-- away. Real loudness above 100 % (and the whole volume with spatial off) is applied to the
+-- samples here, with a soft limiter instead of hard clipping. Lookup table: byte -> sample.
+local toggleSpatial -- defined with the header (UI)
+local gainLut, lutGain = {}, nil
+local function sampleGain()
+  if S.spatial then return math.max(S.volume, 1) end
+  return S.volume
+end
+local function speakerVolume()
+  -- spatial off: maximum range (3 = 48 blocks) for the flattest falloff, loudness via samples
+  if S.spatial then return S.volume end
+  return 3
+end
+local function buildLut(g)
+  local function tanh(x) local e = math.exp(2 * x); return (e - 1) / (e + 1) end
+  local knee = 0.5
+  for b = 0, 255 do
+    local x = (b - 128) / 128 * g
+    if g > 1 then
+      local a = math.abs(x)
+      if a > knee then a = knee + (1 - knee) * tanh((a - knee) / (1 - knee)) end
+      x = x < 0 and -a or a
+    end
+    gainLut[b] = clamp(math.floor(x * 128 + 0.5), -128, 127)
+  end
+  lutGain = g
+end
+
 local function decode(msg)
+  local g = sampleGain()
+  if g ~= lutGain then buildLut(g) end
+  local lut = gainLut
   local out, n, byte = {}, #msg, string.byte
   for i = 1, n, 2048 do
     local t = { byte(msg, i, math.min(i + 2047, n)) }
-    for k = 1, #t do out[i + k - 1] = t[k] - 128 end
+    for k = 1, #t do out[i + k - 1] = lut[t[k]] end
   end
   return out
 end
@@ -372,7 +408,7 @@ local function streamTrack(track, start, gen)
         for i, s in ipairs(speakers) do pending[i] = s end
         while next(pending) do
           for i, s in pairs(pending) do
-            if s.playAudio(buf, S.volume) then pending[i] = nil end
+            if s.playAudio(buf, speakerVolume()) then pending[i] = nil end
           end
           if next(pending) then
             waitEvent()
@@ -774,13 +810,51 @@ local function drawArt(d, r)
   end
 end
 
+toggleSpatial = function()
+  S.spatial = not S.spatial
+  settings.set("ytplayer.spatial", S.spatial)
+  settings.save()
+  setStatus(S.spatial and "Spatial sound on" or "Spatial sound off (max range, flat falloff)")
+  dirty()
+end
+
+local FPS_STEPS = { 5, 10, 15, 20 }
+local function fpsSetting()
+  return clamp(math.floor(tonumber(settings.get("ytplayer.fps")) or 20), 1, 20)
+end
+local function cycleFps()
+  local cur, nxt = fpsSetting(), FPS_STEPS[1]
+  for _, v in ipairs(FPS_STEPS) do if v > cur then nxt = v; break end end
+  settings.set("ytplayer.fps", nxt)
+  settings.save()
+  setStatus("Video: " .. nxt .. " fps")
+  dirty()
+end
+
+-- "18/20 fps" in the middle of the header of the screen that shows the video; tap = change.
+-- withHit = false on the per-frame fast path (the tap area exists from the last full render)
+local function fpsLabel(d, r, used)
+  if not (S.vfps and S.vdisp == d) then return nil end
+  local s = string.format(" %d/%d fps ", math.floor(S.vfps + 0.5), fpsSetting())
+  local x = r.x + math.floor((r.w - #s) / 2)
+  if x <= r.x + 13 or x + #s >= r.x + r.w - used then return nil end -- no room
+  return s, x
+end
+local function drawFps(d, r, used, withHit)
+  local s, x = fpsLabel(d, r, used)
+  if not s then return end
+  put(d.win, x, r.y, s, FG, PANEL)
+  if withHit then hit(d, x, r.y, #s, 1, cycleFps) end
+end
+
 local function drawHeader(d, r)
   local t = d.win
   put(t, r.x, r.y, (" "):rep(r.w), FG, PANEL)
   put(t, r.x, r.y, " \14 YT-Player", ACC, PANEL)
-  local right = string.format(" Vol %d%% ", math.floor(S.volume * 100 + 0.5))
+  local right = string.format(" Vol %d%%%s ", math.floor(S.volume * 100 + 0.5), S.spatial and "" or " 2D")
   if #speakers == 0 then right = " No speaker!" .. right end
   put(t, r.x + r.w - #right, r.y, right, #speakers == 0 and ACC or DIM, PANEL)
+  hit(d, r.x + r.w - #right, r.y, #right, 1, toggleSpatial) -- tap the volume: spatial on/off
   local used = #right
   if d.layout.canToggle then
     -- show/hide the queue (hidden = fullscreen player)
@@ -790,6 +864,8 @@ local function drawHeader(d, r)
     hit(d, bx, r.y, #lbl, 1, function() toggleQueue(d) end)
     used = used + #lbl + 1
   end
+  d.headerUsed = used
+  if not S.status then drawFps(d, r, used, true) end
   if S.status then
     local room = r.w - 14 - used - 2
     if room > 4 then
@@ -848,6 +924,7 @@ local function controlButtons()
         dirty()
       end, 2, S.loop ~= "off" },
     { "Shuf", function() S.shuffle = not S.shuffle; dirty() end, 2, S.shuffle },
+    { "3D", toggleSpatial, 4, S.spatial },
     { "Vid", function()
         S.video = not S.video
         settings.set("ytplayer.video", S.video)
@@ -866,7 +943,7 @@ local function drawControls(d, r)
     for _, b in ipairs(list) do n = n + #b[1] + 3 end
     return n - 1
   end
-  local maxPrio = 3
+  local maxPrio = 4
   local shown
   repeat
     shown = {}
@@ -1067,6 +1144,16 @@ local function renderDisplay(d)
   t.setVisible(false)
 end
 
+-- per video frame: redraw only the picture (and the fps label), not the whole UI
+local function renderVideoFrame(d)
+  local L = d.layout
+  if d.osk or L.mini or not L.art or needRedraw then return renderDisplay(d) end
+  drawArt(d, L.art)
+  if L.header and not S.status then drawFps(d, L.header, d.headerUsed or 0, false) end
+  d.win.setVisible(true)
+  d.win.setVisible(false)
+end
+
 local function render()
   needRedraw = false
   for _, d in ipairs(displays) do
@@ -1092,7 +1179,7 @@ end
 local function streamVideo(track, d, gen)
   local r = d.layout.art
   local key = track.id .. "|" .. r.w .. "x" .. r.h
-  local fps = clamp(math.floor(tonumber(settings.get("ytplayer.fps")) or 10), 1, 20)
+  local fps = fpsSetting()
   local offset = tonumber(settings.get("ytplayer.videooffset")) or 0
   local start = curPos() + (S.t0 and 0.5 or 0) -- connecting takes a moment while audio runs
   local url = WS_SERVER .. "/api/video" .. query({
@@ -1102,7 +1189,7 @@ local function streamVideo(track, d, gen)
   local ws, werr = http.websocket(url)
   if not ws then return "error", werr end
   local function valid()
-    return S.gen == gen and S.video and displayByName[d.name] == d and d.layout.art
+    return S.gen == gen and S.video and fps == fpsSetting() and displayByName[d.name] == d and d.layout.art
       and d.layout.art.w == r.w and d.layout.art.h == r.h
   end
 
@@ -1113,6 +1200,8 @@ local function streamVideo(track, d, gen)
     if type(meta) ~= "table" then return "error", "no response from server" end
     if meta.type ~= "meta" then return "error", meta.msg end
     local frames, nextK, eof = {}, 0, false
+    local shown, measureT = 0, os.epoch("utc")
+    S.vdisp = d
     for _ = 1, math.min(fps * 2, 20) do ws.send("n") end -- buffer ~2 s ahead
     local timer = os.startTimer(0)
     while true do
@@ -1139,13 +1228,20 @@ local function streamVideo(track, d, gen)
         end
         if show then
           d.videoFrame, d.videoKey = show.data, key
-          renderDisplay(d)
+          shown = shown + 1
+          renderVideoFrame(d)
+        end
+        local now = os.epoch("utc")
+        if now - measureT >= 1000 then
+          S.vfps = S.playing and shown * 1000 / (now - measureT) or nil
+          shown, measureT = 0, now
         end
         if eof and #frames == 0 then return "eof" end
       end
     end
   end)
   pcall(ws.close)
+  S.vfps = nil
   if not ok then return "error", tostring(res) end
   return res, emsg
 end
