@@ -14,8 +14,9 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 - `highpass 25 Hz`: removes DC offset and sub-bass, which saves headroom for 8 bit and DFPWM.
 - `loudnorm` (EBU R128, −14 LUFS, true peak −1.5 dB): all tracks are equally loud and nothing clips.
+- `lowpass 12 kHz`: DFPWM handles high frequencies badly. In a round-trip simulation of CC:Tweaked's DFPWM encoder and client decoder this gives about +3.7 dB SNR. The decoder's own low-pass removes most content above that anyway.
 - `soxr` at precision 28: high-quality resampling to exactly 48 kHz and a downmix to mono. If libsoxr is missing, the server falls back to swr with a long filter automatically.
-- 8-bit quantisation with triangular dither.
+- 8-bit quantisation **without** dither. DFPWM re-encodes dither noise as audible hiss in quiet parts. Without dither, silence stays completely silent.
 
 **Cover art.** A monitor can only show 16 colours at a time. Every text cell has 2×3 sub-pixels but only 2 colours. The server optimises the image for exactly these limits:
 

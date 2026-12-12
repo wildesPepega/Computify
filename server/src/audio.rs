@@ -23,17 +23,21 @@ use crate::AppState;
 
 pub const RATE: u32 = 48_000;
 
-/// Filter chain for the best possible quality after the speaker's DFPWM encode:
-///  * highpass 25 Hz:  removes DC/sub-bass, saves headroom for 8 bit / DFPWM
-///  * loudnorm:        EBU R128 loudness normalisation (all tracks equally loud), true peak -1.5 dB
-///  * aresample soxr:  high-quality resampling to exactly 48 kHz, downmix to mono,
-///                     quantisation to 8 bit with triangular dither
-pub const DEFAULT_FILTER: &str = "highpass=f=25,loudnorm=I=-14:TP=-1.5:LRA=11,\
-aresample=48000:resampler=soxr:precision=28:ochl=mono:osf=u8:dither_method=triangular";
+/// Filter chain tuned for the speaker's DFPWM encode (measured with a DFPWM round-trip
+/// simulation of CC:Tweaked's encoder + client decoder):
+///  * highpass 25 Hz:   removes DC/sub-bass, saves headroom
+///  * loudnorm:         EBU R128 loudness normalisation (all tracks equally loud), true peak -1.5 dB
+///  * lowpass 12 kHz:   DFPWM handles high frequencies badly; +3.7 dB SNR, and the client's
+///                      DFPWM decoder low-pass removes most content above that anyway
+///  * aresample soxr:   high-quality resampling to exactly 48 kHz, downmix to mono, 8 bit
+///  * no dither:        dither noise is re-encoded by DFPWM as audible hiss in quiet parts;
+///                      without it digital silence stays silent
+pub const DEFAULT_FILTER: &str = "highpass=f=25,loudnorm=I=-14:TP=-1.5:LRA=11,lowpass=f=12000:poles=2,\
+aresample=48000:resampler=soxr:precision=28:ochl=mono:osf=u8:dither_method=none";
 
 /// Fallback without libsoxr: swresample with a long filter (nearly the same quality).
-pub const FALLBACK_FILTER: &str = "highpass=f=25,loudnorm=I=-14:TP=-1.5:LRA=11,\
-aresample=48000:filter_size=64:phase_shift=10:cutoff=0.97:ochl=mono:osf=u8:dither_method=triangular";
+pub const FALLBACK_FILTER: &str = "highpass=f=25,loudnorm=I=-14:TP=-1.5:LRA=11,lowpass=f=12000:poles=2,\
+aresample=48000:filter_size=64:phase_shift=10:cutoff=0.97:ochl=mono:osf=u8:dither_method=none";
 
 /// Picks the filter chain matching the available ffmpeg build.
 pub fn detect_filter(ffmpeg: &str) -> &'static str {
