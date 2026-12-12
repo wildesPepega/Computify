@@ -66,6 +66,7 @@ fn track_from(v: &Value) -> Option<Track> {
         .unwrap_or("")
         .to_string();
     let duration = v.get("duration").and_then(Value::as_f64);
+    let (title, author) = (crate::cctext::cc_text(&title), crate::cctext::cc_text(&author));
     Some(Track { id, title, author, duration, start: None })
 }
 

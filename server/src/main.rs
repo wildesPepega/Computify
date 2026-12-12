@@ -12,6 +12,7 @@
 
 mod audio;
 mod ccimage;
+mod cctext;
 mod link;
 mod video;
 mod ytdlp;

@@ -31,6 +31,8 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Spatial sound.** Speakers in CC always play positionally; a fully non-positional mode does not exist. With spatial sound off, the speakers play at maximum range (48 blocks) so loudness barely drops with distance, and the volume is applied to the samples instead. Left/right panning remains (Minecraft's *Directional Audio* option affects it; several speakers around the room help).
 
+**Text.** The CC font has 256 glyphs: ASCII plus ISO-8859-1 (umlauts, accents, ß, ñ, ...). Those are shown as they are. The server transliterates other scripts to Latin letters (Cyrillic, Greek, Korean, Arabic, Japanese/Chinese as pinyin-style romanisation) and drops emoji. Typed umlauts work in the search; the on-screen keyboard on monitors has an `äé` layer.
+
 ## Server
 
 ### Pterodactyl

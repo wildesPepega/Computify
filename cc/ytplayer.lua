@@ -86,28 +86,53 @@ local function dirty()
   os.queueEvent("ytp_redraw")
 end
 
+local toCC
 local function setStatus(msg, isErr)
+  msg = toCC(tostring(msg))
   S.status, S.err, S.statusT = msg, isErr and msg or nil, os.clock()
   dirty()
 end
 
 -- ------------------------------------------------------------- Helpers ------
--- UTF-8 -> CC charset (upper half = ISO-8859-1, covers most accented letters)
-local function toCC(s)
+-- UTF-8 -> CC charset. The CC font has 256 glyphs: ASCII plus ISO-8859-1 in 160..255
+-- (umlauts, accents, ...). The server already transliterates other scripts (Cyrillic, CJK,
+-- ...) to ASCII; this maps U+00A0..U+00FF to single bytes and handles the rest as a fallback.
+-- Bytes that are no valid UTF-8 are taken as already converted (typed text is CC charset).
+local CC_EXTRA = {
+  [0x2013] = "-", [0x2014] = "-", [0x2018] = "'", [0x2019] = "'", [0x201A] = "'",
+  [0x201C] = '"', [0x201D] = '"', [0x201E] = '"', [0x2022] = "\7", [0x2026] = "...",
+  [0x20AC] = "EUR", [0x2122] = "TM", [0x00D7] = "x",
+}
+function toCC(s)
   if type(s) ~= "string" then return "" end
-  local ok, out = pcall(function()
-    local t = {}
-    for _, cp in utf8.codes(s) do
-      if cp < 128 then t[#t + 1] = string.char(cp)
-      elseif cp >= 160 and cp < 256 then t[#t + 1] = string.char(cp)
-      elseif cp == 0x2013 or cp == 0x2014 then t[#t + 1] = "-"
-      elseif cp == 0x2018 or cp == 0x2019 then t[#t + 1] = "'"
-      elseif cp == 0x201C or cp == 0x201D then t[#t + 1] = '"'
-      else t[#t + 1] = "?" end
+  if not s:find("[\128-\255]") then return s end
+  local byte, t, i, n = string.byte, {}, 1, #s
+  while i <= n do
+    local b = byte(s, i)
+    local len = b >= 0xF0 and b <= 0xF4 and 4 or b >= 0xE0 and b <= 0xEF and 3 or b >= 0xC2 and b <= 0xDF and 2 or 1
+    local cp
+    if len > 1 and i + len - 1 <= n then
+      cp = b % (len == 2 and 32 or len == 3 and 16 or 8)
+      for k = 1, len - 1 do
+        local c = byte(s, i + k)
+        if c < 0x80 or c > 0xBF then cp = nil; break end
+        cp = cp * 64 + c % 64
+      end
     end
-    return table.concat(t)
-  end)
-  return ok and out or s:gsub("[\128-\255]", "?")
+    if cp then
+      if cp >= 0xA0 and cp <= 0xFF then t[#t + 1] = string.char(cp)
+      elseif CC_EXTRA[cp] then t[#t + 1] = CC_EXTRA[cp]
+      elseif cp >= 0x1F000 or (cp >= 0x2600 and cp <= 0x27BF) or (cp >= 0xFE00 and cp <= 0xFE0F)
+        or (cp >= 0x200B and cp <= 0x200F) or (cp >= 0x0300 and cp <= 0x036F) then
+        -- emoji, variation selectors, zero-width and combining marks: drop
+      elseif cp >= 0x80 then t[#t + 1] = "?" end
+      i = i + len
+    else
+      if b < 0x80 or b >= 0xA0 then t[#t + 1] = string.char(b) end -- ASCII / CC byte
+      i = i + 1
+    end
+  end
+  return table.concat(t)
 end
 
 local function fmtTime(t)
@@ -1083,6 +1108,13 @@ end
 
 -- On-screen keyboard for monitors (search without a keyboard)
 local OSK_ROWS = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.:/" }
+-- second layer (key "\228\233"): umlauts, accents and punctuation, CC charset (ISO-8859-1)
+local OSK_ALT = {
+  "\228\246\252\223\196\214\220\233\232\234", -- ä ö ü ß Ä Ö Ü é è ê
+  "\224\225\226\231\241\243\242\244\250\249", -- à á â ç ñ ó ò ô ú ù
+  "\237\236\238\239\235\229\230\248\191\161", -- í ì î ï ë å æ ø ¿ ¡
+  "!?&'\"()+,#",
+}
 
 local function drawOSK(d)
   local t, w, h = d.win, d.w, d.h
@@ -1094,7 +1126,7 @@ local function drawOSK(d)
   local kh = math.max(1, math.floor((h - 2) / 5))
   local ox = math.floor((w - kw * 10) / 2) + 1
   local oy = 3
-  for ri, row in ipairs(OSK_ROWS) do
+  for ri, row in ipairs(d.osk.alt and OSK_ALT or OSK_ROWS) do
     for ci = 1, #row do
       local ch = row:sub(ci, ci)
       local kx, ky = ox + (ci - 1) * kw, oy + (ri - 1) * kh
@@ -1105,7 +1137,8 @@ local function drawOSK(d)
     end
   end
   local specials = {
-    { "Space", 3, function() d.osk.text = d.osk.text .. " "; dirty() end, PANEL },
+    { "Space", 2, function() d.osk.text = d.osk.text .. " "; dirty() end, PANEL },
+    { d.osk.alt and "abc" or "\228\233", 1, function() d.osk.alt = not d.osk.alt; dirty() end, d.osk.alt and ACC or PANEL },
     { "<-", 2, function() d.osk.text = d.osk.text:sub(1, -2); dirty() end, PANEL },
     { "OK", 3, function() S.query = d.osk.text; d.osk = nil; doSearch(S.query) end, ACC },
     { "X", 2, function() d.osk = nil; dirty() end, PANEL },
