@@ -28,14 +28,26 @@ if args[1] or args[2] then settings.save() end
 if not http then error("The HTTP API is disabled in the CC:Tweaked config.", 0) end
 if not term.isColour() then error("Please use an Advanced Computer.", 0) end
 
-local SERVER = settings.get("ytplayer.server") or DEFAULT_SERVER
-if not SERVER or SERVER == "" then
+-- trim, add a missing http:// and strip trailing slashes ("1.2.3.4:8080" -> "http://1.2.3.4:8080")
+local function normalizeServer(s)
+  s = (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if s ~= "" and not s:match("^%a[%w+.-]*://") then s = "http://" .. s end
+  return (s:gsub("/+$", ""))
+end
+
+local SERVER = normalizeServer(settings.get("ytplayer.server") or DEFAULT_SERVER)
+while true do
+  local ok, why = false, "no server URL set"
+  if SERVER ~= "" then ok, why = http.checkURL(SERVER) end
+  if ok then break end
+  if SERVER ~= "" then printError("Invalid server URL '" .. SERVER .. "': " .. tostring(why)) end
   write("Server URL (e.g. http://1.2.3.4:8080): ")
-  SERVER = read()
+  SERVER = normalizeServer(read())
+end
+if settings.get("ytplayer.server") ~= SERVER then
   settings.set("ytplayer.server", SERVER)
   settings.save()
 end
-SERVER = SERVER:gsub("/+$", "")
 local WS_SERVER = SERVER:gsub("^http", "ws")
 local KEY = settings.get("ytplayer.key") or ""
 
