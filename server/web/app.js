@@ -187,6 +187,8 @@ function applyGuards(st) {
   }
 }
 const qsig = (q) => q.map((t) => t.id).join(",");
+// CC:Tweaked sends an empty Lua table as {}: treat anything but an array as an empty list
+const asList = (x) => (Array.isArray(x) ? x : []);
 
 // commands to the selected computer; on an error the page reloads the true state
 async function cmd(c) {
@@ -204,7 +206,7 @@ const cmdQ = (c) => cmd(c).catch(() => {});
 async function resync() {
   try {
     const r = await call("GET", `/api/web/state${G.pc ? `?cid=${enc(G.pc)}` : ""}`);
-    const q = (r.state && r.state.queue) || [];
+    const q = asList(r.state && r.state.queue);
     if (r.state) delete r.state.queue;
     onState(r);
     onQueue({ cid: r.cid, queue: q });
@@ -263,7 +265,7 @@ function onState(d) {
 }
 function onQueue(d) {
   if (G.pc && d.cid && d.cid !== G.pc) return;
-  const q = d.queue || [];
+  const q = asList(d.queue);
   const g = guards.queue;
   if (g && Date.now() < g.until && qsig(q) === g.old) return;
   delete guards.queue;
@@ -1235,7 +1237,7 @@ function renderOptions() {
   const pad = (t) => (t ? t.trim().replace(/^(\d):/, "0$1:") : "");
   if (focus !== $("o-qfrom") && focus !== $("o-qto")) { $("o-qfrom").value = pad(a); $("o-qto").value = pad(b); }
   $("o-qnow").textContent = s.quietnow ? "Quiet hours are active now" : "";
-  renderAlarms(s.alarms || []);
+  renderAlarms(asList(s.alarms));
 }
 
 // alarms: start a playlist at a time of day

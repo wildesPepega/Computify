@@ -543,6 +543,16 @@ fn err(code: StatusCode, msg: &str) -> Response {
 
 /// POSTs must carry X-CCYT-Web: browsers only send custom headers cross-origin after a
 /// CORS preflight, which this server never allows (CSRF protection on top of SameSite).
+/// CC:Tweaked writes an empty Lua table as `{}`: turn the list fields a computer sends back
+/// into lists, so an empty queue (or no alarms) reaches the dashboard as `[]`.
+fn fix_lua_lists(v: &mut Value) {
+    for k in ["queue", "alarms", "rules", "tracks"] {
+        if v.get(k).is_some_and(|x| !x.is_array()) {
+            v[k] = json!([]);
+        }
+    }
+}
+
 fn csrf_ok(h: &HeaderMap) -> bool {
     h.get("x-ccyt-web").and_then(|v| v.to_str().ok()) == Some("1")
 }
@@ -635,7 +645,8 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
             msg = ws.recv() => {
                 let Some(Ok(msg)) = msg else { break };
                 let Message::Text(t) = msg else { continue };
-                let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+                fix_lua_lists(&mut v);
                 match v.get("type").and_then(Value::as_str) {
                     Some("state") => {
                         if let Some(c) = s.web.clients.lock().unwrap().get_mut(&cid) {
@@ -1864,6 +1875,19 @@ mod tests {
         assert!(c.bytes().all(|b| CODE_ALPHABET.contains(&b)));
         assert_ne!(random_code(), random_code());
         assert!(valid_player("Notch") && valid_player("a_b_c") && !valid_player("ab") && !valid_player("x y z"));
+    }
+
+    #[test]
+    fn empty_lua_tables_become_lists() {
+        let mut v = json!({"type": "queue", "queue": {}});
+        fix_lua_lists(&mut v);
+        assert_eq!(v["queue"], json!([]));
+        let mut v = json!({"type": "state", "alarms": {}, "rules": {}, "idx": 0});
+        fix_lua_lists(&mut v);
+        assert_eq!(v, json!({"type": "state", "alarms": [], "rules": [], "idx": 0}));
+        let mut v = json!({"type": "queue", "queue": [{"id": "dQw4w9WgXcQ"}]});
+        fix_lua_lists(&mut v);
+        assert_eq!(v["queue"][0]["id"], "dQw4w9WgXcQ");
     }
 
     #[test]
