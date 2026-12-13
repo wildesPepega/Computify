@@ -49,7 +49,7 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 ## Web dashboard
 
-Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. The layout is like Spotify: on the left your computers, the pages and your playlists; at the bottom a player bar with cover, controls, progress, volume and a heart for Favorites. On phones the left side becomes a menu and the pages move to a bar at the bottom. The list of computers shows every online computer you may control.
+Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. The layout is like Spotify: on the left the pages and your playlists; at the bottom a player bar with cover, controls, progress, volume and a heart for Favorites. The computer you control is picked in the player bar (devices button, like Spotify Connect); the list shows every online computer you may control. On phones the left side becomes a menu and the pages move to a bar at the bottom.
 
 - **Live:** the page gets every change at once (Server-Sent Events). The computers report changes immediately, and a click shows its result before the computer confirms it (if the computer refuses, the page goes back).
 - **Now playing:** big cover, synced **lyrics** (from [lrclib.net](https://lrclib.net); click a line to jump there) and what comes next.

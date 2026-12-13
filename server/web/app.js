@@ -28,10 +28,12 @@ const ICONS = {
   group: "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z",
   tune: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z",
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
-  more: "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
+  more: "M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
   close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
   menu: "M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z",
   note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+  devices: "M4 6h18V4H4c-1.1 0-2 .9-2 2v11H0v3h14v-3H4V6zm19 2h-6c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h6c.55 0 1-.45 1-1V9c0-.55-.45-1-1-1zm-1 9h-4v-7h4v7z",
+  speaker: "M17 2H7c-1.1 0-2 .9-2 2v16c0 1.1.9 1.99 2 1.99L17 22c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-5 2c1.1 0 2 .9 2 2s-.9 2-2 2c-1.11 0-2-.9-2-2s.89-2 2-2zm0 16c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z",
 };
 const NS = "http://www.w3.org/2000/svg";
 function icon(name) {
@@ -65,6 +67,12 @@ function iconBtn(name, title, fn, cls) {
   b.append(icon(name));
   return b;
 }
+function playBtn(title, fn, playing) {
+  const b = el("button", { type: "button", className: "play-btn lg", title, onclick: fn });
+  b.setAttribute("aria-label", title);
+  b.append(icon(playing ? "pause" : "play"));
+  return b;
+}
 const fmt = (t) => {
   if (t == null || !isFinite(t)) return "--:--";
   t = Math.max(0, Math.floor(t));
@@ -83,9 +91,33 @@ const ago = (unix) => {
   if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
   return `${Math.floor(d / 86400)} d ago`;
 };
-const thumb = (id, big) => `https://i.ytimg.com/vi/${enc(id)}/${big ? "hqdefault" : "mqdefault"}.jpg`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const thumbUrl = (id, big) => `https://i.ytimg.com/vi/${enc(id)}/${big ? "hqdefault" : "mqdefault"}.jpg`;
 const msg = (node, text, isErr) => { node.textContent = text || ""; node.classList.toggle("err", !!isErr); };
 const slim = (t) => ({ id: t.id, title: t.title || "", author: t.author || "", duration: t.duration || undefined });
+const ytUrl = (id) => `https://www.youtube.com/watch?v=${enc(id)}`;
+
+// Covers: a box with a placeholder icon; the picture lies on top and is removed when it fails,
+// so an empty or broken cover never shows a browser frame.
+function setThumb(box, id, big, placeholder, lazy) {
+  const want = id || "";
+  if (box.dataset.id === want && box.firstChild) return;
+  box.dataset.id = want;
+  box.replaceChildren(icon(placeholder || "note"));
+  if (!id) return;
+  const img = el("img", { alt: "", loading: lazy ? "lazy" : "eager", draggable: false });
+  img.onerror = () => img.remove();
+  // YouTube answers unknown or deleted videos with a grey 120x90 picture: show the placeholder instead
+  img.onload = () => { if (img.naturalWidth <= 120) img.remove(); };
+  img.src = thumbUrl(id, big);
+  box.append(img);
+}
+function thumbBox(id, cls, placeholder) {
+  const d = el("div", { className: `thumb ${cls || ""}` });
+  setThumb(d, id, false, placeholder, true);
+  return d;
+}
+
 let toastTimer = 0;
 function toast(text, isErr) {
   const t = $("toast");
@@ -124,6 +156,7 @@ const G = {
   view: "now", pl: null, results: [], qsel: new Set(), psel: new Set(),
 };
 const can = (f) => !!(G.info && G.info.online && (G.info.role === "open" || (G.info.flags || []).includes(f)));
+const pcLabel = () => (G.info && G.info.label) || (G.computers.find((c) => c.cid === G.pc) || {}).label || "";
 const curTrack = () => {
   if (!G.st) return null;
   const t = G.queue[(G.st.idx || 0) - 1];
@@ -210,11 +243,13 @@ function onComputers(d) {
   G.me = d.player || "";
   G.computers = d.computers || [];
   $("who").textContent = G.me;
+  $("avatar").textContent = G.me.slice(0, 1).toUpperCase();
   if (!G.computers.some((c) => c.cid === G.pc)) {
     const next = G.computers.length ? G.computers[0].cid : "";
     if (next !== G.pc) { selectPc(next); return; }
   }
-  renderComputers();
+  renderDevice();
+  renderAll();
 }
 function onState(d) {
   if (d.error) { G.info = null; G.st = null; renderAll(); return; }
@@ -268,7 +303,7 @@ function selectPc(cid) {
   G.qsel.clear();
   for (const k of Object.keys(guards)) delete guards[k];
   lyr = { id: null };
-  renderComputers();
+  renderDevice();
   renderAll();
   connect();
 }
@@ -349,7 +384,10 @@ function route() {
   $("pl-detail").hidden = G.view !== "playlist";
   document.querySelectorAll("#nav a, #mnav a").forEach((a) => a.classList.toggle("sel", a.dataset.v === section));
   $("app").classList.remove("drawer");
+  $("main").scrollTop = 0;
   if (G.view === "search") setTimeout(() => $("q").focus(), 0);
+  sigs.pls = "";
+  renderPlaylists();
   renderAll();
 }
 window.addEventListener("hashchange", route);
@@ -358,36 +396,36 @@ window.addEventListener("hashchange", route);
 // o: {index, cur, onPlay, buttons: [[icon, title, fn]], menu: [[label, fn]], sel: Set, key, drag: fn(from,to)}
 function trackRow(t, o) {
   const li = el("li", { className: o.cur ? "cur" : "" });
-  const num = el("div", { className: "num" });
+  const num = el("div", { className: "num" }, el("span", { className: "n" }, String(o.index + 1)));
   if (o.sel) {
     const ck = el("input", { type: "checkbox", className: "ck", checked: o.sel.has(o.key), title: "Select" });
     ck.onclick = (ev) => ev.stopPropagation();
     ck.onchange = () => { if (ck.checked) o.sel.add(o.key); else o.sel.delete(o.key); o.onSel && o.onSel(); };
-    num.append(el("span", { className: "n" }, String(o.index + 1)), ck);
+    num.append(ck);
     if (o.sel.has(o.key)) li.classList.add("selr");
-  } else num.append(el("span", { className: "n" }, String(o.index + 1)));
-  const img = el("img", { src: thumb(t.id), alt: "", loading: "lazy", draggable: false });
+  }
+  const cover = thumbBox(t.id);
   const meta = el("div", { className: "meta" }, el("div", { className: "tt" }, t.title || t.id), el("div", { className: "ta" }, t.author || ""));
   if (o.onPlay) { meta.onclick = o.onPlay; meta.title = o.playTitle || "Play"; }
   const acts = el("div", { className: "acts" });
   const fav = G.favs.has(t.id);
   acts.append(iconBtn(fav ? "heart" : "heartO", fav ? "Remove from Favorites" : "Add to Favorites", () => toggleFav(t), fav ? "fav" : ""));
   for (const [ic, title, fn] of o.buttons || []) acts.append(iconBtn(ic, title, fn));
-  const items = [
-    ["Play now", () => playTracks([t], "now"), "queue"], ["Play next", () => playTracks([t], "next"), "queue"],
-    ["Add to queue", () => playTracks([t], "queue"), "queue"], ["Add to playlist...", (b) => addToPlaylistMenu(b, [t])],
-    ...(o.menu || []),
-  ];
-  acts.append(iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, items)));
-  li.append(num, img, meta, el("div", { className: "dur" }, fmt(t.duration)), acts);
-  if (o.drag) dragHandle(img, li, o.index, o.drag);
+  acts.append(iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, trackMenu(t, o.menu))));
+  li.append(num, cover, meta, el("div", { className: "dur" }, o.durText || fmt(t.duration)), acts);
+  if (o.drag) { cover.classList.add("drag"); cover.title = "Drag to reorder"; dragHandle(cover, li, o.index, o.drag); }
   return li;
 }
+const trackMenu = (t, extra) => [
+  ["Play now", () => playTracks([t], "now"), "queue"], ["Play next", () => playTracks([t], "next"), "queue"],
+  ["Add to queue", () => playTracks([t], "queue"), "queue"], ["Add to playlist...", (b) => addToPlaylistMenu(b, [t])],
+  ...(extra && extra.length ? ["-", ...extra] : []),
+  "-", ["Open on YouTube", () => window.open(ytUrl(t.id), "_blank", "noopener,noreferrer")],
+];
+const emptyRow = (text) => el("li", { className: "empty" }, text);
 
 // drag & drop on the cover (works with mouse and touch); fn(from, to) with 0-based positions
 function dragHandle(handle, li, index, fn) {
-  handle.style.cursor = "grab";
-  handle.style.touchAction = "none";
   handle.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     ev.preventDefault();
@@ -431,23 +469,26 @@ function dragHandle(handle, li, index, fn) {
 function closePopup() { $("popup").hidden = true; $("popup").replaceChildren(); }
 $("popup").onclick = (ev) => { if (ev.target === $("popup")) closePopup(); };
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("popup").hidden) closePopup(); });
-// items: [label, fn(anchor), flag?] or "-"
-function popMenu(anchor, items) {
+function placeMenu(anchor, m) {
   const p = $("popup");
   p.className = "popup";
-  const m = el("div", { className: "menu" });
-  for (const it of items) {
-    if (it === "-") { m.append(el("hr")); continue; }
-    const [label, fn, flag] = it;
-    m.append(el("button", { type: "button", textContent: label, disabled: !!flag && !can(flag),
-      onclick: () => { closePopup(); fn(anchor); } }));
-  }
   p.replaceChildren(m);
   p.hidden = false;
   const r = anchor.getBoundingClientRect();
   const w = m.offsetWidth, h = m.offsetHeight;
   m.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
-  m.style.top = `${r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
+  m.style.top = `${r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6}px`;
+}
+// items: [label, fn(anchor), flag?, current?] or "-"
+function popMenu(anchor, items) {
+  const m = el("div", { className: "menu" });
+  for (const it of items) {
+    if (it === "-") { m.append(el("hr")); continue; }
+    const [label, fn, flag, cur] = it;
+    m.append(el("button", { type: "button", className: cur ? "cur" : "", textContent: label, disabled: !!flag && !can(flag),
+      onclick: () => { closePopup(); fn(anchor); } }));
+  }
+  placeMenu(anchor, m);
 }
 function ask(title, value, okText) {
   return new Promise((resolve) => {
@@ -466,6 +507,33 @@ function ask(title, value, okText) {
   });
 }
 
+// ---------------------------------------------------------------- devices --
+// Like Spotify Connect: the computer being controlled is picked in the player bar.
+function renderDevice() {
+  const c = G.computers.find((x) => x.cid === G.pc);
+  $("b-devicon").replaceChildren(icon("devices"));
+  $("b-devname").textContent = c ? c.label : "No computer";
+  $("b-device").classList.toggle("on", !!(c && c.playing));
+  $("b-device").title = c ? `Controlling ${c.label}. Choose a computer` : "Choose a computer";
+}
+$("b-device").onclick = () => {
+  const m = el("div", { className: "menu devices" });
+  const row = (c, cur) => {
+    const status = [c.playing ? "Playing" : "Idle", c.role === "member" ? "" : c.role].filter(Boolean).join(" · ");
+    const b = el("button", { type: "button", className: `dev ${cur ? "cur" : ""}` }, icon(cur ? "devices" : "speaker"),
+      el("span", { className: "ellip" }, el("div", { className: "t ellip" }, c.label), el("div", { className: "s" }, status)));
+    if (!cur) b.onclick = () => { closePopup(); selectPc(c.cid); toast(`Now controlling ${c.label}`); };
+    return b;
+  };
+  const cur = G.computers.find((x) => x.cid === G.pc);
+  const others = G.computers.filter((x) => x.cid !== G.pc);
+  if (cur) m.append(el("h3", {}, "Current computer"), row(cur, true));
+  if (others.length) m.append(el("h3", {}, cur ? "Select another computer" : "Select a computer"), ...others.map((c) => row(c, false)));
+  if (!G.computers.length) m.append(el("h3", {}, "Computers"), el("p", { className: "note" }, "No player computer you may control is online."));
+  else if (!others.length) m.append(el("p", { className: "note" }, "No other computer you may control is online."));
+  placeMenu($("b-device"), m);
+};
+
 // --------------------------------------------------------------- playback --
 async function playTracks(tracks, mode) {
   if (!tracks.length) return;
@@ -481,12 +549,12 @@ async function playTracks(tracks, mode) {
     for (let i = 0; i < list.length; i += 500) {
       await cmd({ cmd: "add", mode: i === 0 ? mode : "queue", tracks: list.slice(i, i + 500) });
     }
-    toast(mode === "now" ? `Playing ${list.length === 1 ? list[0].title : `${list.length} tracks`}`
-      : `${list.length === 1 ? "Track" : `${list.length} tracks`} added ${mode === "next" ? "as next" : "to the queue"}`);
+    toast(mode === "now" ? `Playing ${list.length === 1 ? list[0].title : plural(list.length, "track")}`
+      : `${list.length === 1 ? "Track" : plural(list.length, "track")} added ${mode === "next" ? "as next" : "to the queue"}`);
   } catch (_) { /* toast shown */ }
 }
 
-$("b-play").onclick = () => {
+function togglePlay() {
   const s = G.st;
   if (!s || !s.online) return;
   const old = s.playing;
@@ -494,9 +562,10 @@ $("b-play").onclick = () => {
   G.shownAt = Date.now();
   s.playing = !old;
   guard("playing", old, s.playing);
-  renderBar();
+  renderAll();
   cmdQ({ cmd: "toggle" });
-};
+}
+$("b-play").onclick = togglePlay;
 $("b-next").onclick = () => cmdQ({ cmd: "next" });
 $("b-prev").onclick = () => cmdQ({ cmd: "prev" });
 function setOpt(key, value) {
@@ -514,14 +583,14 @@ $("b-vote").onclick = async () => {
 $("b-queue").onclick = () => { location.hash = location.hash === "#/queue" ? "#/now" : "#/queue"; };
 $("b-lyrics").onclick = () => {
   location.hash = "#/now";
-  setTimeout(() => document.querySelector(".lyrics-card").scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  setTimeout(() => $("lyrics").closest(".card").scrollIntoView({ behavior: "smooth", block: "start" }), 50);
 };
 $("bar-cover").onclick = () => { location.hash = "#/now"; };
 $("bar-fav").onclick = () => { const t = curTrack(); if (t) toggleFav(t); };
 let seekDrag = false;
 function seekAt(ev) {
   const s = G.st;
-  if (!s || !s.dur || !can("play")) return;
+  if (!s || !s.dur || !can("play")) return null;
   const r = $("progress").getBoundingClientRect();
   const pos = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * s.dur;
   s.pos = pos;
@@ -566,6 +635,14 @@ function renderFavs() {
   renderNow();
   renderLists();
 }
+function renderFavsBar() {
+  const t = curTrack();
+  const on = !!t && G.favs.has(t.id);
+  setIcon($("bar-fav"), on ? "heart" : "heartO");
+  $("bar-fav").classList.toggle("fav", on);
+  $("bar-fav").title = on ? "Remove from Favorites" : "Add to Favorites";
+  $("bar-fav").disabled = !t;
+}
 
 // ---------------------------------------------------------------- render --
 const sigs = {};
@@ -579,34 +656,15 @@ function renderAll() {
   const none = !G.computers.length;
   $("offline").hidden = !off && !none;
   $("offline").textContent = none ? "No player computer you may control is online. Ask its owner for rights, or sign in near an unclaimed computer."
-    : "This player computer is offline.";
+    : `${pcLabel() || "This computer"} is offline.`;
 }
-
-function renderComputers() {
-  const sig = JSON.stringify([G.computers, G.pc]);
-  if (sigs.pcs === sig) return;
-  sigs.pcs = sig;
-  $("pcs").replaceChildren(...G.computers.map((c) => {
-    const li = el("li", { className: c.cid === G.pc ? "sel" : "", title: c.label },
-      el("i", { className: `dot ${c.playing ? "play" : ""}` }), el("span", { className: "ellip" }, c.label),
-      el("span", { className: "role" }, c.role === "member" ? "" : c.role));
-    li.onclick = () => { if (c.cid !== G.pc) selectPc(c.cid); $("app").classList.remove("drawer"); };
-    return li;
-  }));
-  $("nopc").hidden = G.computers.length > 0;
-  $("pc").replaceChildren(...G.computers.map((c) => el("option", { value: c.cid, textContent: `${c.playing ? "▶ " : ""}${c.label}`, selected: c.cid === G.pc })));
-  $("pc").hidden = G.computers.length < 2;
-}
-$("pc").onchange = () => selectPc($("pc").value);
 
 function renderBar() {
   const s = G.st || {};
   const t = curTrack();
   $("bar-title").textContent = t ? t.title : "Nothing playing";
-  $("bar-author").textContent = t ? t.author : (G.info && G.info.label) || "";
-  const img = $("bar-cover");
-  if (t) { if (img.dataset.id !== t.id) { img.src = thumb(t.id); img.dataset.id = t.id; } }
-  else { img.removeAttribute("src"); delete img.dataset.id; }
+  $("bar-author").textContent = t ? t.author : "";
+  setThumb($("bar-cover"), t && t.id);
   setIcon($("b-play"), s.playing ? "pause" : "play");
   setIcon($("b-prev"), "prev");
   setIcon($("b-next"), "next");
@@ -614,10 +672,12 @@ function renderBar() {
   setIcon($("b-loop"), s.loop === "one" ? "repeatOne" : "repeat");
   setIcon($("b-lyrics"), "mic");
   setIcon($("b-queue"), "queue");
-  $("b-volicon").replaceChildren(icon("vol"));
+  if (!$("b-volicon").firstChild) $("b-volicon").append(icon("vol"));
   $("b-shuffle").classList.toggle("on", !!s.shuffle);
   $("b-loop").classList.toggle("on", !!s.loop && s.loop !== "off");
   $("b-loop").title = `Repeat: ${s.loop || "off"}`;
+  $("b-queue").classList.toggle("on", G.view === "queue");
+  $("b-lyrics").classList.toggle("on", G.view === "now");
   if (!dragVol) { $("volume").value = Math.round((s.volume || 0) * 100); $("volv").textContent = `${$("volume").value}%`; }
   for (const f of FLAGS) $("app").classList.toggle(`lack-${f}`, !!G.info && !can(f));
   const v = G.info && G.info.votes;
@@ -629,13 +689,6 @@ function renderBar() {
   }
   renderFavsBar();
   tick();
-}
-function renderFavsBar() {
-  const t = curTrack();
-  const on = !!t && G.favs.has(t.id);
-  setIcon($("bar-fav"), on ? "heart" : "heartO");
-  $("bar-fav").classList.toggle("fav", on);
-  $("bar-fav").disabled = !t;
 }
 
 function tick() {
@@ -655,28 +708,35 @@ function renderNow() {
   if (G.view !== "now") return;
   const t = curTrack();
   const s = G.st || {};
-  const img = $("now-cover");
-  if (t) { if (img.dataset.id !== t.id) { img.src = thumb(t.id, true); img.dataset.id = t.id; } }
-  else { img.removeAttribute("src"); delete img.dataset.id; }
+  setThumb($("now-cover"), t && t.id, true);
   $("now-title").textContent = t ? t.title : "Nothing playing";
   $("now-author").textContent = t ? t.author : (G.info && G.info.online ? "Search for something, or open a playlist." : "");
-  $("now-pc").textContent = G.info && G.info.label ? `${s.playing ? "Playing" : "Paused"} on ${G.info.label}` : "";
-  const sig = JSON.stringify([t && t.id, G.favs.has(t && t.id), can("queue")]);
+  $("now-pc").textContent = pcLabel() ? `${s.playing ? "Playing" : "Paused"} on ${pcLabel()}` : "";
+  const sig = JSON.stringify([t && t.id, G.favs.has(t && t.id), !!s.playing, can("play"), can("queue")]);
   if (sigs.nowAct !== sig) {
     sigs.nowAct = sig;
     const acts = [];
     if (t) {
       const fav = G.favs.has(t.id);
-      acts.push(el("button", { type: "button", className: fav ? "primary" : "", onclick: () => toggleFav(t) }, fav ? "♥ In Favorites" : "♡ Favorite"));
-      acts.push(el("button", { type: "button", onclick: (ev) => addToPlaylistMenu(ev.currentTarget, [t]) }, "+ Playlist"));
-      acts.push(el("a", { href: `https://www.youtube.com/watch?v=${enc(t.id)}`, target: "_blank", rel: "noopener noreferrer", className: "small muted" }, "YouTube"));
+      const pb = playBtn(s.playing ? "Pause" : "Play", togglePlay, s.playing);
+      pb.disabled = !can("play");
+      acts.push(pb,
+        iconBtn(fav ? "heart" : "heartO", fav ? "Remove from Favorites" : "Add to Favorites", () => toggleFav(t), `lg ${fav ? "fav" : ""}`),
+        iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, [
+          ["Add to playlist...", (b) => addToPlaylistMenu(b, [t])],
+          ["Open on YouTube", () => window.open(ytUrl(t.id), "_blank", "noopener,noreferrer")],
+        ]), "lg"));
     }
     $("now-actions").replaceChildren(...acts);
   }
+  const notes = [];
   const f = G.info && G.info.follow, fl = (G.info && G.info.followers) || [];
-  $("now-follow").textContent = f ? `Plays along with ${f.label || "another computer"}.` : fl.length ? `Playing along: ${fl.map((x) => x.label || "?").join(", ")}` : "";
+  if (f) notes.push(`Plays along with ${f.label || "another computer"}.`);
+  else if (fl.length) notes.push(`Playing along: ${fl.map((x) => x.label || "?").join(", ")}.`);
   const v = G.info && G.info.votes;
-  $("now-vote").textContent = v && v.count ? `Skip votes: ${v.count} of ${v.need}` : "";
+  if (v && v.count) notes.push(`Skip votes: ${v.count} of ${v.need}.`);
+  $("now-note").textContent = notes.join(" ");
+  $("now-note").hidden = !notes.length;
   // up next
   const idx = s.idx || 0;
   const next = G.queue.slice(idx, idx + 5);
@@ -684,19 +744,20 @@ function renderNow() {
   if (sigs.upnext !== usig) {
     sigs.upnext = usig;
     $("upnext").replaceChildren(...next.map((x, i) => trackRow(x, { index: idx + i, onPlay: () => jumpTo(idx + i) })));
-    if (!next.length) $("upnext").append(el("li", { className: "muted small" }, "Nothing queued after this track."));
+    if (!next.length) $("upnext").append(emptyRow("Nothing queued after this track."));
   }
   loadLyrics(t);
 }
 
-// lyrics from lrclib.net, synced to the position where available
+// lyrics, synced to the position where available
 let lyr = { id: null };
+const lyricNote = (text) => el("p", { className: "empty" }, text);
 async function loadLyrics(t) {
   const box = $("lyrics");
-  if (!t) { if (lyr.id !== "") { lyr = { id: "" }; box.replaceChildren(el("p", { className: "muted small" }, "Nothing playing.")); } return; }
+  if (!t) { if (lyr.id !== "") { lyr = { id: "" }; box.replaceChildren(lyricNote("Nothing playing.")); } return; }
   if (lyr.id === t.id) return;
   lyr = { id: t.id, lines: null };
-  box.replaceChildren(el("p", { className: "muted small" }, "Looking for lyrics..."));
+  box.replaceChildren(lyricNote("Looking for lyrics..."));
   const dur = (G.st && G.st.dur) || t.duration || "";
   try {
     const r = await call("GET", `/api/web/lyrics?id=${enc(t.id)}&title=${enc(t.title || "")}&author=${enc(t.author || "")}&dur=${enc(dur)}`);
@@ -713,10 +774,10 @@ async function loadLyrics(t) {
     } else if (r.plain) {
       box.replaceChildren(el("pre", { textContent: r.plain }));
     } else {
-      box.replaceChildren(el("p", { className: "muted small" }, "No lyrics found for this track."));
+      box.replaceChildren(lyricNote("No lyrics found for this track."));
     }
-  } catch (e) {
-    if (lyr.id === t.id) box.replaceChildren(el("p", { className: "muted small" }, `Lyrics: ${e.message}`));
+  } catch (_) {
+    if (lyr.id === t.id) box.replaceChildren(lyricNote("Lyrics could not be loaded."));
   }
 }
 function tickLyrics(pos) {
@@ -786,7 +847,7 @@ function renderQueue() {
   const keys = new Set(q.map((t, i) => `${i}|${t.id}`));
   for (const k of [...G.qsel]) if (!keys.has(k)) G.qsel.delete(k);
   const sig = JSON.stringify([idx, qsig(q), [...G.qsel], can("queue"), can("play"), [...G.favs]]);
-  $("qcount").textContent = q.length ? `${q.length} tracks · ${fmtLong(q.reduce((a, t) => a + (t.duration || 0), 0))}` : "";
+  $("qcount").textContent = q.length ? `${pcLabel()} · ${plural(q.length, "track")} · ${fmtLong(q.reduce((a, t) => a + (t.duration || 0), 0))}` : pcLabel();
   $("q-sel").hidden = !G.qsel.size;
   $("q-selcount").textContent = `${G.qsel.size} selected`;
   $("q-clear").disabled = !can("queue") || !q.length;
@@ -801,12 +862,12 @@ function renderQueue() {
     buttons: edit ? [["close", "Remove from the queue", () => removeQueue([[i, t.id]])]] : [],
     drag: edit ? moveQueue : null,
   })));
-  if (!q.length) $("queue").append(el("li", { className: "muted" }, "The queue is empty. Search for something or play a playlist."));
+  if (!q.length) $("queue").append(emptyRow("The queue is empty. Search for something or play a playlist."));
 }
 const selItems = (set) => [...set].map((k) => { const [i, id] = k.split("|"); return [Number(i), id]; });
 $("q-selrm").onclick = () => removeQueue(selItems(G.qsel));
 $("q-selnone").onclick = () => { G.qsel.clear(); renderQueue(); };
-$("q-selplay").onclick = (ev) => addToPlaylistMenu(ev.currentTarget, selItems(G.qsel).map(([i]) => G.queue[i]).filter(Boolean));
+$("q-selpl").onclick = (ev) => addToPlaylistMenu(ev.currentTarget, selItems(G.qsel).map(([i]) => G.queue[i]).filter(Boolean));
 $("q-clear").onclick = () => {
   if (!confirm("Remove all tracks from the queue?")) return;
   guard("queue", G.queue, null);
@@ -815,21 +876,21 @@ $("q-clear").onclick = () => {
   cmdQ({ cmd: "clear" });
 };
 $("q-save").onclick = async () => {
-  const name = await ask("Save the queue as a playlist", `${(G.info && G.info.label) || "Queue"} mix`, "Save");
+  const name = await ask("Save the queue as a playlist", `${pcLabel() || "Queue"} mix`, "Save");
   if (name) createPlaylist(name, G.queue);
 };
 
 function renderHistory() {
   if (G.view !== "history") return;
+  $("h-sub").textContent = pcLabel() ? `Recently played on ${pcLabel()}` : "";
   const sig = JSON.stringify([G.history.map((h) => h.id + h.t), [...G.favs]]);
   if (sigs.history === sig) return;
   sigs.history = sig;
-  $("history").replaceChildren(...G.history.map((t, i) => {
-    const li = trackRow(t, { index: i, onPlay: () => playTracks([t], "now"), buttons: [["addq", "Add to queue", () => playTracks([t], "queue")]] });
-    li.querySelector(".dur").textContent = t.t ? ago(t.t) : fmt(t.duration);
-    return li;
-  }));
-  if (!G.history.length) $("history").append(el("li", { className: "muted" }, "Nothing played yet."));
+  $("history").replaceChildren(...G.history.map((t, i) => trackRow(t, {
+    index: i, onPlay: () => playTracks([t], "now"), playTitle: "Play now", durText: t.t ? ago(t.t) : null,
+    buttons: [["addq", "Add to queue", () => playTracks([t], "queue")]],
+  })));
+  if (!G.history.length) $("history").append(emptyRow("Nothing played yet since the server started."));
 }
 
 // ----------------------------------------------------------------- search --
@@ -895,7 +956,7 @@ async function doSearch(q) {
     let more = r.more;
     while (more && n === searchN) {
       // long Spotify/Deezer lists come in parts
-      msg($("search-msg"), `${G.results.length} tracks so far, loading the rest...`);
+      msg($("search-msg"), `${plural(G.results.length, "track")} so far, loading the rest...`);
       const rest = await call("GET", `/api/web/search?more=${enc(more)}`);
       if (n !== searchN) return;
       G.results = G.results.concat(rest.results || []);
@@ -911,17 +972,19 @@ function renderResults() {
   const sig = JSON.stringify([list.map((t) => t.id), [...G.favs], can("queue")]);
   const link = G.resultsKind === "link";
   $("search-head").hidden = !list.length;
-  $("search-title").textContent = link ? `${list.length} track${list.length === 1 ? "" : "s"} from the link` : `Results for "${G.resultsQ || ""}"`;
+  $("search-title").textContent = link ? `${plural(list.length, "track")} from the link` : `Results for "${G.resultsQ || ""}"`;
   if (sigs.results === sig) return;
   sigs.results = sig;
   const acts = [];
   if (link && list.length > 1) {
-    acts.push(el("button", { type: "button", className: "primary", disabled: !can("queue"), onclick: () => playTracks(G.results, "now") }, "Play all"));
-    acts.push(el("button", { type: "button", disabled: !can("queue"), onclick: () => playTracks(G.results, "queue") }, "Add all to queue"));
-    acts.push(el("button", { type: "button", className: "ghost", onclick: async () => {
-      const name = await ask("Save as playlist", "Imported playlist", "Save");
-      if (name) createPlaylist(name, G.results);
-    } }, "Save as playlist"));
+    const pb = playBtn("Play all", () => playTracks(G.results, "now"));
+    pb.disabled = !can("queue");
+    const aq = iconBtn("addq", "Add all to queue", () => playTracks(G.results, "queue"), "lg");
+    aq.disabled = !can("queue");
+    acts.push(pb, aq, iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, [
+      ["Shuffle play", () => playTracks(shuffled(G.results), "now"), "queue"],
+      ["Save as playlist...", async () => { const name = await ask("Save as playlist", "Imported playlist", "Save"); if (name) createPlaylist(name, G.results); }],
+    ]), "lg"));
   }
   $("search-actions").replaceChildren(...acts);
   $("results").replaceChildren(...list.map((t, i) => trackRow(t, {
@@ -929,40 +992,46 @@ function renderResults() {
     buttons: [["next1", "Play next", () => playTracks([t], "next")], ["addq", "Add to queue", () => playTracks([t], "queue")]],
   })));
 }
+function shuffled(list) {
+  const s = list.slice();
+  for (let i = s.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [s[i], s[j]] = [s[j], s[i]]; }
+  return s;
+}
 
 // -------------------------------------------------------------- playlists --
-const shareLabel = (p) => p.fav ? "Favorites" : p.share === "public" ? "Public" : p.share === "private" ? "Private"
-  : `@${(G.groups.find((g) => `g:${g.id}` === p.share) || { name: "group" }).name}`;
-function plArt(p) {
-  const d = el("div", { className: `pl-art ${p.fav ? "fav" : ""}` });
-  if (p.fav) d.append(icon("heart"));
-  else if (p.cover) d.append(el("img", { src: thumb(p.cover), alt: "", loading: "lazy" }));
-  else d.append(icon("note"));
-  return d;
+const groupName = (id) => (G.groups.find((g) => g.id === id) || { name: "group" }).name;
+const shareLabel = (p) => p.fav ? "Favorites" : p.share === "public" ? "Public" : p.share === "private" ? "Private" : `Shared with @${groupName(p.share.slice(2))}`;
+const plName = (p) => (p.fav ? "Favorites" : p.name);
+function plArt(p, cls) {
+  if (p.fav) { const d = el("div", { className: `thumb square fav ${cls || ""}` }, icon("heart")); return d; }
+  return thumbBox(p.cover, `square ${p.cover ? "" : "mix"} ${cls || ""}`);
 }
 function renderPlaylists() {
-  const sig = JSON.stringify([G.playlists, G.groups.map((g) => [g.id, g.name])]);
+  const sig = JSON.stringify([G.playlists, G.groups.map((g) => [g.id, g.name]), G.view === "playlist" && G.pl && G.pl.id]);
   if (sigs.pls === sig) return;
   sigs.pls = sig;
+  const curId = G.view === "playlist" && G.pl ? G.pl.id : location.hash.split("/")[2];
   $("side-pls").replaceChildren(...G.playlists.map((p) => {
-    const li = el("li", { title: p.name }, el("span", { className: "ellip" }, p.fav ? "♥ Favorites" : p.name), el("span", { className: "n muted" }, String(p.count)));
+    const li = el("li", { title: plName(p), className: G.view === "playlist" && curId === p.id ? "sel" : "" }, plArt(p),
+      el("div", { className: "ellip" }, el("div", { className: "t ellip" }, plName(p)),
+        el("div", { className: "s ellip" }, `${p.mine ? "Playlist" : p.owner} · ${plural(p.count, "track")}`)));
     li.onclick = () => { location.hash = `#/playlist/${p.id}`; };
     return li;
   }));
-  if (!G.playlists.length) $("side-pls").append(el("li", { className: "muted small" }, "No playlists yet"));
+  if (!G.playlists.length) $("side-pls").append(el("li", { className: "empty" }, "No playlists yet"));
   $("pl-grid").replaceChildren(...G.playlists.map((p) => {
-    const c = el("div", { className: "pl-card", title: p.name }, plArt(p),
-      el("div", { className: "name ellip" }, p.fav ? "Favorites" : p.name),
-      el("div", { className: "sub ellip" }, `${p.count} tracks · ${p.mine ? shareLabel(p) : `by ${p.owner}`}`));
+    const c = el("div", { className: "pl-card", title: plName(p) }, plArt(p),
+      el("div", { className: "name ellip" }, plName(p)),
+      el("div", { className: "s ellip" }, `${plural(p.count, "track")} · ${p.mine ? shareLabel(p) : `by ${p.owner}`}`));
     c.onclick = () => { location.hash = `#/playlist/${p.id}`; };
     return c;
   }));
-  if (!G.playlists.length) $("pl-grid").append(el("p", { className: "muted" }, "No playlists yet. Create one, import a link, or save the queue."));
+  if (!G.playlists.length) $("pl-grid").append(el("p", { className: "note" }, "No playlists yet. Create one, import a link, or save the queue."));
 }
 async function createPlaylist(name, tracks, open) {
   try {
     const r = await call("POST", "/api/web/playlists", { action: "create", name, tracks: (tracks || []).slice(0, 1000).map(slim) });
-    toast(`Playlist "${name}" created${tracks && tracks.length ? ` with ${Math.min(1000, tracks.length)} tracks` : ""}`);
+    toast(`Playlist "${name}" created${tracks && tracks.length ? ` with ${plural(Math.min(1000, tracks.length), "track")}` : ""}`);
     if (open !== false) location.hash = `#/playlist/${r.id}`;
     return r.id;
   } catch (e) { toast(e.message, true); return null; }
@@ -976,7 +1045,7 @@ function addToPlaylistMenu(anchor, tracks) {
   const items = G.playlists.filter((p) => p.edit && !p.fav).map((p) => [p.name, async () => {
     try {
       const r = await call("POST", "/api/web/playlists", { action: "add", id: p.id, tracks: tracks.map(slim) });
-      toast(`${r.added === 1 ? "Track" : `${r.added} tracks`} added to "${p.name}"`);
+      toast(`${r.added === 1 ? "Track" : plural(r.added, "track")} added to "${p.name}"`);
     } catch (e) { toast(e.message, true); }
   }]);
   if (items.length) items.push("-");
@@ -996,7 +1065,7 @@ $("f-import").onsubmit = async (ev) => {
     if (r.kind !== "link") throw new Error("That is not a playlist, album or video link");
     let tracks = r.results || [], more = r.more;
     while (more) {
-      msg($("imp-msg"), `${tracks.length} tracks so far...`);
+      msg($("imp-msg"), `${plural(tracks.length, "track")} so far...`);
       const rest = await call("GET", `/api/web/search?more=${enc(more)}`);
       tracks = tracks.concat(rest.results || []);
       more = rest.more;
@@ -1019,58 +1088,53 @@ async function openPlaylist(id) {
     G.pl = p;
     sigs.pl = "";
     renderPlDetail();
+    renderPlaylists();
   } catch (e) { toast(e.message, true); location.hash = "#/playlists"; }
 }
-$("pl-back").onclick = () => { location.hash = "#/playlists"; };
 async function plCmd(body, keep) {
   try { return await call("POST", "/api/web/playlists", Object.assign({ id: G.pl && G.pl.id }, body)); }
   catch (e) { toast(e.message, true); if (G.pl && !keep) openPlaylist(G.pl.id); return null; }
 }
+function plMenu(p) {
+  const items = [["Add to queue", () => playTracks(p.tracks, "queue"), "queue"]];
+  if (p.mine && !p.fav) {
+    const shares = [["private", "Private"], ["public", "Public (everyone signed in)"],
+      ...G.groups.filter((g) => G.admin || g.owner.toLowerCase() === G.me.toLowerCase() || g.members.some((m) => m.toLowerCase() === G.me.toLowerCase()))
+        .map((g) => [`g:${g.id}`, `Shared with @${g.name}`])];
+    items.push("-", ...shares.map(([v, label]) => [`${p.share === v ? "✓ " : ""}${label}`, async () => {
+      if (await plCmd({ action: "share", share: v })) toast("Sharing changed");
+    }, null, p.share === v]));
+    items.push("-", ["Rename...", async () => {
+      const n = await ask("Rename playlist", p.name, "Rename");
+      if (n) { p.name = n; sigs.pl = ""; renderPlDetail(); plCmd({ action: "rename", name: n }); }
+    }], ["Delete", async () => {
+      if (!confirm(`Delete the playlist "${p.name}"? This cannot be undone.`)) return;
+      if (await plCmd({ action: "delete" }, true)) { toast("Playlist deleted"); location.hash = "#/playlists"; }
+    }]);
+  }
+  return items;
+}
 function renderPlDetail() {
   if (G.view !== "playlist") return;
   const p = G.pl;
-  if (!p) { $("pl-name").textContent = "Loading..."; $("pl-tracks").replaceChildren(); $("pl-actions").replaceChildren(); $("pl-info").textContent = ""; return; }
+  if (!p) { $("pl-name").textContent = "Loading..."; $("pl-tracks").replaceChildren(); $("pl-actions").replaceChildren(); $("pl-info").textContent = ""; $("pl-sel").hidden = true; return; }
   const tracks = p.tracks || [];
   const keys = new Set(tracks.map((t, i) => `${i}|${t.id}`));
   for (const k of [...G.psel]) if (!keys.has(k)) G.psel.delete(k);
-  const sig = JSON.stringify([p, [...G.psel], [...G.favs], can("queue"), G.groups.map((g) => g.id)]);
+  $("pl-sel").hidden = !G.psel.size;
+  $("pl-selcount").textContent = `${G.psel.size} selected`;
+  const sig = JSON.stringify([p, [...G.psel], [...G.favs], can("queue"), G.groups.map((g) => [g.id, g.name])]);
   if (sigs.pl === sig) return;
   sigs.pl = sig;
-  $("pl-art").replaceWith(Object.assign(plArt(p), { id: "pl-art" }));
-  $("pl-kind").textContent = p.fav ? "Favorites" : `Playlist · ${shareLabel(p)}`;
-  $("pl-name").textContent = p.fav ? "Favorites" : p.name;
-  $("pl-info").textContent = `${p.owner} · ${tracks.length} tracks · ${fmtLong(p.duration)}`;
-  const acts = [
-    el("button", { type: "button", className: "primary", disabled: !tracks.length || !can("queue"), onclick: () => playTracks(tracks, "now") }, "▶ Play"),
-    el("button", { type: "button", disabled: !tracks.length || !can("queue"), onclick: () => {
-      const s = tracks.slice();
-      for (let i = s.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [s[i], s[j]] = [s[j], s[i]]; }
-      playTracks(s, "now");
-    } }, "Shuffle"),
-    el("button", { type: "button", disabled: !tracks.length || !can("queue"), onclick: () => playTracks(tracks, "queue") }, "Add to queue"),
-  ];
-  if (G.psel.size && p.edit) {
-    acts.push(el("button", { type: "button", className: "ghost", onclick: () => plRemove(selItems(G.psel)) }, `Remove ${G.psel.size} selected`));
-  }
-  if (p.mine && !p.fav) {
-    const share = el("select", { title: "Who can see this playlist" },
-      el("option", { value: "private", textContent: "Private" }), el("option", { value: "public", textContent: "Public (everyone signed in)" }),
-      ...G.groups.filter((g) => G.admin || g.members.some((m) => m.toLowerCase() === G.me.toLowerCase()) || g.owner.toLowerCase() === G.me.toLowerCase())
-        .map((g) => el("option", { value: `g:${g.id}`, textContent: `@${g.name} (can edit)` })));
-    if (![...share.options].some((o) => o.value === p.share)) share.append(el("option", { value: p.share, textContent: shareLabel(p) }));
-    share.value = p.share;
-    share.onchange = async () => { if (await plCmd({ action: "share", share: share.value })) toast("Sharing changed"); };
-    acts.push(share,
-      el("button", { type: "button", className: "ghost", onclick: async () => {
-        const n = await ask("Rename playlist", p.name, "Rename");
-        if (n) { p.name = n; sigs.pl = ""; renderPlDetail(); plCmd({ action: "rename", name: n }); }
-      } }, "Rename"),
-      el("button", { type: "button", className: "ghost", onclick: async () => {
-        if (!confirm(`Delete the playlist "${p.name}"? This cannot be undone.`)) return;
-        if (await plCmd({ action: "delete" }, true)) { toast("Playlist deleted"); location.hash = "#/playlists"; }
-      } }, "Delete"));
-  }
-  $("pl-actions").replaceChildren(...acts);
+  $("pl-art").replaceWith(Object.assign(plArt(p, "hero-art"), { id: "pl-art" }));
+  $("pl-kind").textContent = p.fav ? "Playlist" : `Playlist · ${shareLabel(p)}`;
+  $("pl-name").textContent = plName(p);
+  $("pl-info").textContent = `${p.owner} · ${plural(tracks.length, "track")} · ${fmtLong(p.duration)}`;
+  const off = !tracks.length || !can("queue");
+  const pb = playBtn("Play", () => playTracks(tracks, "now"));
+  const sh = iconBtn("shuffle", "Shuffle play", () => playTracks(shuffled(tracks), "now"), "lg");
+  pb.disabled = sh.disabled = off;
+  $("pl-actions").replaceChildren(pb, sh, iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, plMenu(p)), "lg"));
   $("pl-tracks").classList.toggle("selecting", G.psel.size > 0);
   $("pl-tracks").replaceChildren(...tracks.map((t, i) => trackRow(t, {
     index: i, key: `${i}|${t.id}`, sel: p.edit ? G.psel : null, onSel: () => { sigs.pl = ""; renderPlDetail(); },
@@ -1078,8 +1142,11 @@ function renderPlDetail() {
     buttons: p.edit ? [["close", "Remove from the playlist", () => plRemove([[i, t.id]])]] : [],
     drag: p.edit ? plMove : null,
   })));
-  if (!tracks.length) $("pl-tracks").append(el("li", { className: "muted" }, "This playlist is empty. Add tracks with the ⋮ menu in search results, the queue or the history."));
+  if (!tracks.length) $("pl-tracks").append(emptyRow("This playlist is empty. Add tracks with the … menu in search results, the queue or the history."));
 }
+$("pl-selrm").onclick = () => plRemove(selItems(G.psel));
+$("pl-selq").onclick = () => { playTracks(selItems(G.psel).map(([i]) => G.pl.tracks[i]).filter(Boolean), "queue"); G.psel.clear(); sigs.pl = ""; renderPlDetail(); };
+$("pl-selnone").onclick = () => { G.psel.clear(); sigs.pl = ""; renderPlDetail(); };
 function plRemove(items) {
   const p = G.pl;
   for (const [i] of items.slice().sort((a, b) => b[0] - a[0])) p.tracks.splice(i, 1);
@@ -1108,11 +1175,15 @@ const PRESETS = {
   listener: ["play", "volume"], dj: ["play", "queue", "volume", "ingame"],
   trusted: ["play", "queue", "volume", "settings", "ingame"], admin: FLAGS,
 };
-const TOGGLES = [["autoplay", "Autoplay similar tracks"], ["sponsorblock", "SponsorBlock"], ["video", "Video on monitors"], ["spatial", "3D sound"]];
-$("o-toggles").replaceChildren(...TOGGLES.map(([k, label]) => el("button", { type: "button", dataset: { k }, onclick: () => G.st && setOpt(k, !G.st[k]) }, label)));
+// switches: on unless the computer says false for "lyrics", on only when true for the rest
+const switchOn = (s, k) => (k === "lyrics" ? s.lyrics !== false : !!s[k]);
+document.querySelectorAll(".switch[data-k]").forEach((b) => {
+  b.setAttribute("role", "switch");
+  b.setAttribute("aria-label", b.closest(".setting").querySelector(".label").textContent);
+  b.onclick = () => G.st && setOpt(b.dataset.k, !switchOn(G.st, b.dataset.k));
+});
 $("o-follow").onchange = () => cmdQ({ cmd: "follow", leader: $("o-follow").value });
 $("o-crossfade").onchange = () => setOpt("crossfade", Number($("o-crossfade").value));
-$("o-lyrics").onchange = () => setOpt("lyrics", $("o-lyrics").value === "true");
 $("o-skipvotes").onchange = () => setOpt("skipvotes", Number($("o-skipvotes").value));
 $("o-idlestop").onchange = () => setOpt("idlestop", Number($("o-idlestop").value));
 $("o-quietmode").onchange = () => setOpt("quietmode", $("o-quietmode").value);
@@ -1134,28 +1205,27 @@ function selectValue(sel, v) {
 function renderOptions() {
   if (G.view !== "settings") return;
   const s = G.st || {};
-  $("s-pc").textContent = (G.info && G.info.label) || "";
+  $("s-sub").textContent = pcLabel() ? `For ${pcLabel()}` : "";
   const ready = s.online && s.crossfade !== undefined;
   const allowed = can("settings");
   document.querySelectorAll('[data-view="settings"] input, [data-view="settings"] select, [data-view="settings"] button')
     .forEach((x) => { x.disabled = !ready || !allowed; });
   if (!ready) return;
   const focus = document.activeElement;
-  for (const b of $("o-toggles").children) b.classList.toggle("on", !!s[b.dataset.k]);
+  document.querySelectorAll(".switch[data-k]").forEach((b) => b.setAttribute("aria-checked", String(switchOn(s, b.dataset.k))));
   // multiroom: play along with another computer (same track, same position)
   const f = G.info && G.info.follow;
   const others = G.computers.filter((c) => c.cid !== G.pc);
-  const opts = [el("option", { value: "", textContent: "plays alone" }),
-    ...others.map((c) => el("option", { value: c.cid, textContent: `plays along with ${c.label}` }))];
-  if (f && !others.some((c) => c.cid === f.cid)) opts.push(el("option", { value: f.cid, textContent: `plays along with ${f.label || "an offline computer"}` }));
+  const opts = [el("option", { value: "", textContent: "Nobody (plays alone)" }),
+    ...others.map((c) => el("option", { value: c.cid, textContent: c.label }))];
+  if (f && !others.some((c) => c.cid === f.cid)) opts.push(el("option", { value: f.cid, textContent: `${f.label || "Offline computer"}` }));
   const fsig = opts.map((o) => o.value + o.textContent).join("|");
   if (focus !== $("o-follow") && $("o-follow").dataset.sig !== fsig) { $("o-follow").replaceChildren(...opts); $("o-follow").dataset.sig = fsig; }
   if (focus !== $("o-follow")) $("o-follow").value = f ? f.cid : "";
   const fl = (G.info && G.info.followers) || [];
   $("o-followers").textContent = fl.length ? `Playing along with this computer: ${fl.map((x) => x.label || "?").join(", ")}. Their controls act on this one.` :
-    f ? "Controls on this computer act on the one it plays along with. Volume stays separate." : "Play the same music in sync on several computers, e.g. in different bases.";
+    f ? "Controls here act on the computer it plays along with. Volume stays separate." : "Play the same music in sync on several computers, e.g. in different bases";
   if (focus !== $("o-crossfade")) selectValue($("o-crossfade"), s.crossfade);
-  if (focus !== $("o-lyrics")) $("o-lyrics").value = s.lyrics === false ? "false" : "true";
   if (focus !== $("o-skipvotes")) selectValue($("o-skipvotes"), s.skipvotes || 2);
   if (focus !== $("o-idlestop")) selectValue($("o-idlestop"), s.idlestop || 0);
   if (focus !== $("o-quietmode")) $("o-quietmode").value = s.quietmode === "limit" ? "limit" : "pause";
@@ -1164,26 +1234,26 @@ function renderOptions() {
   const [a, b] = (s.quiet || "").split("-");
   const pad = (t) => (t ? t.trim().replace(/^(\d):/, "0$1:") : "");
   if (focus !== $("o-qfrom") && focus !== $("o-qto")) { $("o-qfrom").value = pad(a); $("o-qto").value = pad(b); }
-  $("o-qnow").textContent = s.quietnow ? "Quiet hours are active now. " : "";
+  $("o-qnow").textContent = s.quietnow ? "Quiet hours are active now" : "";
   renderAlarms(s.alarms || []);
 }
 
 // alarms: start a playlist at a time of day
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-let alDays = new Set(["1", "2", "3", "4", "5", "6", "7"]);
+const alDays = new Set(["1", "2", "3", "4", "5", "6", "7"]);
 function renderDays() {
   $("al-days").replaceChildren(...DAYS.map((d, i) => {
     const k = String(i + 1);
-    return el("button", { type: "button", className: alDays.has(k) ? "on" : "", textContent: d, disabled: !can("settings"),
+    return el("button", { type: "button", className: `chip ${alDays.has(k) ? "on" : ""}`, textContent: d, disabled: !can("settings"),
       onclick: () => { if (alDays.has(k)) alDays.delete(k); else alDays.add(k); renderDays(); } });
   }));
 }
 renderDays();
 const daysText = (d) => {
   d = String(d || "");
-  if (d.length === 7) return "every day";
+  if (d.length === 7) return "Every day";
   if (d === "12345") return "Mon-Fri";
-  if (d === "67") return "weekends";
+  if (d === "67") return "Weekends";
   return [...d].map((k) => DAYS[Number(k) - 1]).filter(Boolean).join(", ");
 };
 function renderAlarms(list) {
@@ -1192,19 +1262,21 @@ function renderAlarms(list) {
   sigs.alarms = sig;
   $("alarms").replaceChildren(...list.map((a, i) => {
     const p = G.playlists.find((x) => x.id === a.playlist);
-    return el("li", {}, el("span", { className: "time" }, a.time || "?"),
-      el("div", { className: "grow" }, el("div", { className: "ellip" }, a.name || (p ? p.name : "Playlist")),
-        el("div", { className: "muted small ellip" }, `${daysText(a.days)} · ${p ? p.name : "unknown playlist"}${a.volume != null ? ` · ${Math.round(a.volume * 100)}%` : ""}`)),
-      iconBtn("close", "Delete this alarm", () => cmdQ({ cmd: "alarm", action: "remove", index: i + 1 })));
+    const rm = iconBtn("close", "Delete this alarm", () => cmdQ({ cmd: "alarm", action: "remove", index: i + 1 }));
+    rm.disabled = !can("settings");
+    return el("li", {}, el("span", { className: "big" }, a.time || "?"),
+      el("div", { className: "grow" }, el("div", { className: "ellip" }, a.name || (p ? plName(p) : "Playlist")),
+        el("div", { className: "sub ellip" }, `${daysText(a.days)} · ${p ? plName(p) : "unknown playlist"}${a.volume != null ? ` · ${Math.round(a.volume * 100)}%` : ""}`)),
+      rm);
   }));
-  if (!list.length) $("alarms").append(el("li", { className: "muted small" }, "No alarms."));
+  if (!list.length) $("alarms").append(el("li", { className: "empty" }, "No alarms yet."));
   renderDays();
 }
 function renderAlarmForm() {
   const sel = $("al-pl");
   const keep = sel.value;
-  sel.replaceChildren(el("option", { value: "", textContent: G.playlists.length ? "Playlist..." : "Create a playlist first" }),
-    ...G.playlists.map((p) => el("option", { value: p.id, textContent: p.fav ? "Favorites" : p.name })));
+  sel.replaceChildren(el("option", { value: "", textContent: G.playlists.length ? "Choose a playlist" : "Create a playlist first" }),
+    ...G.playlists.map((p) => el("option", { value: p.id, textContent: plName(p) })));
   sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
   sigs.alarms = "";
   renderOptions();
@@ -1223,8 +1295,9 @@ $("f-alarm").onsubmit = (ev) => {
 
 // ----------------------------------------------------------------- rights --
 function whoChip(label, color) {
-  const c = el("span", { className: "who" }, label);
-  if (color) c.style.borderColor = CC_COLORS[color] || "";
+  const c = el("span", { className: "who" });
+  if (color) { const d = el("i", { className: "dot" }); d.style.background = CC_COLORS[color] || ""; c.append(d); }
+  c.append(label);
   return c;
 }
 function ruleRow(r, editable, removable) {
@@ -1244,11 +1317,12 @@ function ruleRow(r, editable, removable) {
     tr.append(el("td", {}, b));
   }
   const act = el("td", { className: "act" });
-  if (r.canOwn) act.append(el("button", { type: "button", className: "ghost small", textContent: "♛", title: `Make ${r.who} the owner`, onclick: () => {
+  const items = [];
+  if (r.canOwn) items.push([`Make ${r.who} the owner`, () => {
     if (confirm(`Make ${r.who} the owner of this computer? You keep full rights.`)) cmdQ({ cmd: "perm", action: "owner", player: r.who });
-  } }));
-  if (removable) act.append(el("button", { type: "button", className: "ghost small", textContent: "✕", title: "Remove this rule",
-    onclick: () => cmdQ({ cmd: "perm", action: "rule", who: r.who, allow: [], deny: [] }) }));
+  }]);
+  if (removable) items.push(["Remove this rule", () => cmdQ({ cmd: "perm", action: "rule", who: r.who, allow: [], deny: [] })]);
+  if (items.length) act.append(iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, items)));
   tr.append(act);
   return tr;
 }
@@ -1257,8 +1331,7 @@ function renderRights() {
   const r = G.info;
   const canSee = r && r.online && r.role;
   $("rights").hidden = !canSee;
-  if (!canSee) return;
-  $("r-pc").textContent = r.label || "";
+  if (!canSee) { $("r-sub").textContent = ""; return; }
   const open = r.role === "open";
   const flags = r.flags || [];
   const canManage = !open && flags.includes("manage");
@@ -1266,8 +1339,8 @@ function renderRights() {
   $("r-open").hidden = !open;
   $("f-rule").hidden = !canManage;
   $("r-table").hidden = open;
-  $("r-info").textContent = open ? "" : r.role === "owner" ? "You own this computer." :
-    `Owner: ${r.owner || "-"}. ${r.role === "admin" ? "You are a server admin." : `You may: ${flags.join(", ") || "nothing"}.`}`;
+  $("r-sub").textContent = `On ${r.label || "this computer"} · ` + (open ? "unclaimed" : r.role === "owner" ? "you own it" :
+    r.role === "admin" ? `owner ${r.owner || "-"}, you are a server admin` : `owner ${r.owner || "-"}, you may: ${flags.join(", ") || "nothing"}`);
   const sig = JSON.stringify([r.role, r.owner, r.rules, flags, G.groups.map((g) => [g.id, g.name, g.color])]);
   if ($("r-table").dataset.sig === sig) return;
   $("r-table").dataset.sig = sig;
@@ -1287,7 +1360,7 @@ function renderRights() {
   const used = new Set(rules.map((x) => x.who));
   const sel = $("rule-who");
   const keep = sel.value;
-  sel.replaceChildren(el("option", { value: "", textContent: "Player..." }),
+  sel.replaceChildren(el("option", { value: "", textContent: "Player" }),
     ...G.groups.filter((g) => !used.has(`g:${g.id}`)).map((g) => el("option", { value: `g:${g.id}`, textContent: `@${g.name}` })));
   sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
   $("rule-player").hidden = sel.value !== "";
@@ -1318,34 +1391,33 @@ function renderGroups() {
     const li = el("li", {});
     const dot = el("i", { className: "dot" });
     dot.style.background = CC_COLORS[g.color] || "#888";
-    li.append(el("div", { className: "row between" }, el("span", { className: "gname" }, dot, `@${g.name}`), el("span", { className: "muted small" }, `by ${g.owner}`)));
+    const head = el("div", { className: "card-head" }, el("span", { className: "gname" }, dot, `@${g.name}`));
+    if (g.edit) {
+      head.append(iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, [
+        ["Rename...", async () => { const n = await ask("Rename group", g.name, "Rename"); if (n) groupCmd({ action: "update", id: g.id, name: n }); }],
+        "-", ...Object.keys(CC_COLORS).map((c) => [`${c === g.color ? "✓ " : ""}Colour: ${c}`, () => groupCmd({ action: "update", id: g.id, color: c }), null, c === g.color]),
+        "-", ["Delete", () => { if (confirm(`Delete @${g.name}? Its rules on all computers stop working.`)) groupCmd({ action: "delete", id: g.id }); }],
+      ])));
+    } else head.append(el("span", { className: "sub" }, `by ${g.owner}`));
+    li.append(head);
     const chips = el("ul", { className: "chips" });
     for (const m of g.members) {
       const c = el("li", {}, m);
       if (g.edit) c.append(el("button", { type: "button", textContent: "✕", title: `Remove ${m}`, onclick: () => groupCmd({ action: "remove", id: g.id, player: m }) }));
       chips.append(c);
     }
-    if (!g.members.length) chips.append(el("li", { className: "muted" }, "no members"));
+    if (!g.members.length) chips.append(el("li", { className: "empty" }, "No members yet"));
     li.append(chips);
     if (g.edit) {
       const f = el("form", { className: "row" });
-      const inp = el("input", { placeholder: "Add member", maxLength: 16, pattern: "[A-Za-z0-9_]{3,16}", required: true });
-      const col = el("select", {}, ...Object.keys(CC_COLORS).map((c) => el("option", { value: c, textContent: c, selected: c === g.color })));
-      col.onchange = () => groupCmd({ action: "update", id: g.id, color: col.value });
-      f.append(inp, el("button", { type: "submit", textContent: "Add" }), col,
-        el("button", { type: "button", className: "ghost", textContent: "Rename", onclick: async () => {
-          const n = await ask("Rename group", g.name, "Rename");
-          if (n) groupCmd({ action: "update", id: g.id, name: n });
-        } }),
-        el("button", { type: "button", className: "ghost", textContent: "Delete", onclick: () => {
-          if (confirm(`Delete @${g.name}? Its rules on all computers stop working.`)) groupCmd({ action: "delete", id: g.id });
-        } }));
+      const inp = el("input", { placeholder: "Minecraft name", maxLength: 16, pattern: "[A-Za-z0-9_]{3,16}", required: true });
+      f.append(inp, el("button", { type: "submit", className: "small", textContent: "Add member" }));
       f.onsubmit = (ev) => { ev.preventDefault(); groupCmd({ action: "add", id: g.id, player: inp.value.trim() }); inp.value = ""; };
       li.append(f);
     }
     return li;
   }));
-  if (!G.groups.length) $("g-list").append(el("li", { className: "muted small" }, "No groups yet."));
+  if (!G.groups.length) $("g-list").append(el("li", { className: "empty" }, "No groups yet."));
 }
 $("f-group").onsubmit = (ev) => {
   ev.preventDefault();

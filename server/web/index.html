@@ -15,7 +15,7 @@
   <section class="card narrow">
     <div class="brand big">cctyt</div>
     <h2>Sign in</h2>
-    <p class="muted">Stand near a player computer in Minecraft. You get a one-time code in the chat that only you can see.</p>
+    <p class="note">Stand near a player computer in Minecraft. You get a one-time code in the chat that only you can see.</p>
     <form id="f-name" class="stack">
       <label for="player">Minecraft name</label>
       <input id="player" autocomplete="username" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" required>
@@ -34,57 +34,55 @@
 <div id="app" hidden>
   <aside id="side">
     <div class="brand">cctyt</div>
-    <div class="side-h">Computers</div>
-    <ul id="pcs" class="pcs"></ul>
-    <p id="nopc" class="muted small pad" hidden>No player computer you may control is online. Ask its owner for rights, or sign in near an unclaimed computer.</p>
     <nav id="nav" class="nav"></nav>
-    <div class="side-h row between">Playlists <button id="side-newpl" class="icon-btn" title="New playlist"></button></div>
+    <div class="side-h"><span>Your library</span><button id="side-newpl" class="icon-btn" title="New playlist"></button></div>
     <ul id="side-pls" class="side-pls"></ul>
-    <div class="side-user"><span id="who" class="muted"></span><button id="logout" class="ghost small">Sign out</button></div>
+    <div class="side-user"><span class="avatar" id="avatar"></span><span id="who" class="ellip"></span><button id="logout" class="ghost small">Sign out</button></div>
   </aside>
 
   <header id="mtop">
     <div class="brand">cctyt</div>
-    <select id="pc" title="Player computer"></select>
     <button id="logout2" class="ghost small">Sign out</button>
   </header>
 
   <main id="main">
-    <p id="offline" class="banner" hidden>This player computer is offline.</p>
+    <p id="offline" class="banner" hidden></p>
 
     <!-- now playing -->
     <section class="view" data-view="now">
-      <div class="now">
-        <img id="now-cover" alt="">
-        <div class="now-meta">
+      <div class="hero">
+        <div class="thumb hero-art" id="now-cover"></div>
+        <div class="hero-meta">
           <div class="eyebrow" id="now-pc"></div>
-          <h1 id="now-title">Nothing playing</h1>
-          <div id="now-author" class="muted"></div>
-          <div class="row wrap" id="now-actions"></div>
-          <p id="now-follow" class="muted small"></p>
-          <p id="now-vote" class="muted small"></p>
+          <h1 class="hero-title" id="now-title">Nothing playing</h1>
+          <p class="sub" id="now-author"></p>
+          <div class="actions" id="now-actions"></div>
         </div>
       </div>
-      <div class="card lyrics-card">
-        <div class="row between"><h2>Lyrics</h2><span class="muted small">lrclib.net</span></div>
-        <div id="lyrics" class="lyrics"></div>
-      </div>
-      <div class="card">
-        <div class="row between"><h2>Up next</h2><a href="#/queue" class="small">Show queue</a></div>
-        <ol id="upnext" class="tracks"></ol>
+      <p id="now-note" class="banner info" hidden></p>
+      <div class="cols">
+        <section class="card">
+          <div class="card-head"><h2>Lyrics</h2></div>
+          <div id="lyrics" class="lyrics"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Up next</h2><a href="#/queue" class="button ghost small">Open queue</a></div>
+          <ol id="upnext" class="tracks compact"></ol>
+        </section>
       </div>
     </section>
 
     <!-- search -->
     <section class="view" data-view="search" hidden>
+      <header class="page-head"><div><h1>Search</h1><p class="sub">YouTube, or a YouTube / Spotify / Deezer / Apple Music link</p></div></header>
       <form id="f-search" class="searchbar" autocomplete="off">
-        <input id="q" placeholder="Search YouTube, or paste a YouTube / Spotify / Deezer / Apple Music link" autocomplete="off">
+        <input id="q" placeholder="What do you want to play?" autocomplete="off">
         <button type="submit" class="primary">Search</button>
         <ul id="suggest" class="suggest" hidden></ul>
       </form>
-      <div id="search-head" class="row between wrap" hidden>
+      <div id="search-head" class="section-head" hidden>
         <h2 id="search-title"></h2>
-        <div class="row wrap" id="search-actions"></div>
+        <div class="actions" id="search-actions"></div>
       </div>
       <p id="search-msg" class="msg"></p>
       <ol id="results" class="tracks"></ol>
@@ -92,48 +90,57 @@
 
     <!-- queue -->
     <section class="view" data-view="queue" hidden>
-      <div class="row between wrap">
-        <h1>Queue <span id="qcount" class="muted small"></span></h1>
-        <div class="row wrap">
-          <button id="q-save" class="ghost">Save as playlist</button>
+      <header class="page-head">
+        <div><h1>Queue</h1><p class="sub" id="qcount"></p></div>
+        <div class="actions">
+          <button id="q-save">Save as playlist</button>
           <button id="q-clear" class="ghost">Clear</button>
         </div>
-      </div>
+      </header>
       <div id="q-sel" class="selbar" hidden>
         <span id="q-selcount"></span>
-        <button id="q-selplay" class="ghost small">Add to playlist</button>
-        <button id="q-selrm" class="ghost small">Remove</button>
+        <button id="q-selpl" class="small">Add to playlist</button>
+        <button id="q-selrm" class="small">Remove</button>
         <button id="q-selnone" class="ghost small">Cancel</button>
       </div>
-      <p class="muted small">Drag tracks to reorder. Click a track to play it.</p>
       <ol id="queue" class="tracks"></ol>
+      <p class="note hint">Drag a cover to reorder. Tick tracks to select several.</p>
     </section>
 
     <!-- playlists -->
     <section class="view" data-view="playlists" hidden>
       <div id="pl-list">
-        <div class="row between wrap">
-          <h1>Playlists</h1>
-          <button id="pl-new" class="primary">New playlist</button>
-        </div>
-        <form id="f-import" class="row wrap card">
-          <input id="imp-url" placeholder="Import: paste a YouTube, Spotify or Deezer playlist / album link" required>
-          <input id="imp-name" placeholder="Name (optional)" maxlength="60">
-          <button type="submit">Import</button>
-        </form>
-        <p id="imp-msg" class="msg"></p>
+        <header class="page-head">
+          <div><h1>Playlists</h1><p class="sub">Saved on the server, playable on every computer</p></div>
+          <div class="actions"><button id="pl-new" class="primary">New playlist</button></div>
+        </header>
+        <section class="card">
+          <h2>Import</h2>
+          <form id="f-import" class="row wrap">
+            <input id="imp-url" class="grow" placeholder="YouTube, Spotify or Deezer playlist / album link" required>
+            <input id="imp-name" placeholder="Name (optional)" maxlength="60">
+            <button type="submit">Import</button>
+          </form>
+          <p id="imp-msg" class="msg"></p>
+        </section>
         <div id="pl-grid" class="grid-cards"></div>
       </div>
       <div id="pl-detail" hidden>
-        <button id="pl-back" class="ghost small">&larr; All playlists</button>
-        <div class="pl-head">
-          <div class="pl-art" id="pl-art"></div>
-          <div>
+        <a href="#/playlists" class="button ghost small back">&larr; Playlists</a>
+        <div class="hero">
+          <div class="thumb hero-art square" id="pl-art"></div>
+          <div class="hero-meta">
             <div class="eyebrow" id="pl-kind">Playlist</div>
-            <h1 id="pl-name"></h1>
-            <div class="muted" id="pl-info"></div>
-            <div class="row wrap" id="pl-actions"></div>
+            <h1 class="hero-title" id="pl-name"></h1>
+            <p class="sub" id="pl-info"></p>
+            <div class="actions" id="pl-actions"></div>
           </div>
+        </div>
+        <div id="pl-sel" class="selbar" hidden>
+          <span id="pl-selcount"></span>
+          <button id="pl-selq" class="small">Add to queue</button>
+          <button id="pl-selrm" class="small">Remove</button>
+          <button id="pl-selnone" class="ghost small">Cancel</button>
         </div>
         <ol id="pl-tracks" class="tracks"></ol>
       </div>
@@ -141,19 +148,17 @@
 
     <!-- history -->
     <section class="view" data-view="history" hidden>
-      <h1>Recently played</h1>
-      <p class="muted small">On this computer since the server started.</p>
+      <header class="page-head"><div><h1>History</h1><p class="sub" id="h-sub"></p></div></header>
       <ol id="history" class="tracks"></ol>
     </section>
 
     <!-- rights + groups -->
     <section class="view" data-view="rights" hidden>
-      <h1>Rights &amp; groups</h1>
-      <div class="card" id="rights">
-        <h2>Rights on <span id="r-pc"></span></h2>
-        <p id="r-open" class="muted" hidden>This computer is unclaimed: everyone near it can control it.
+      <header class="page-head"><div><h1>Rights &amp; groups</h1><p class="sub" id="r-sub"></p></div></header>
+      <section class="card" id="rights">
+        <h2>Rules</h2>
+        <p id="r-open" class="note" hidden>This computer is unclaimed: everyone near it can control it.
           <button type="button" id="claim" class="primary small">Claim it</button></p>
-        <p id="r-info" class="muted"></p>
         <div class="scroll"><table id="r-table" class="perm"><thead><tr><th></th>
           <th title="Play, pause, skip, seek, repeat, shuffle">Play</th>
           <th title="Add, remove, reorder and clear tracks">Queue</th>
@@ -170,95 +175,95 @@
             <option value="trusted">Trusted (+ settings)</option>
             <option value="admin">Admin (+ rights)</option>
           </select>
-          <button type="submit">Add</button>
+          <button type="submit">Add rule</button>
         </form>
-        <p class="muted small">Like Discord: rules for everyone, then for groups, then for single players.
-          Click a cell: <b class="ok">&#10003;</b> allow, <b class="no">&#10005;</b> deny, &middot; inherit. The owner may do everything.</p>
-      </div>
-      <div class="card" id="groups">
+        <p class="note">Rules apply like Discord roles: everyone, then groups, then single players. Click a cell to switch between
+          <b class="ok">&#10003;</b> allow, <b class="no">&#10005;</b> deny and &middot; inherit. The owner may do everything.</p>
+      </section>
+      <section class="card" id="groups">
         <h2>Groups</h2>
         <ul id="g-list" class="groups"></ul>
         <form id="f-group" class="row wrap">
           <input id="g-name" placeholder="New group, e.g. DJs" maxlength="24" required>
           <select id="g-color"></select>
-          <button type="submit">Create</button>
+          <button type="submit">Create group</button>
         </form>
-        <p class="muted small">Groups work on every computer whose rights list them. Only a group's creator (and server admins) can change it.</p>
-      </div>
+        <p class="note">Groups work on every computer whose rules list them. Only the creator and server admins can change a group.</p>
+      </section>
     </section>
 
     <!-- settings -->
     <section class="view" data-view="settings" hidden>
-      <h1>Settings for <span id="s-pc"></span></h1>
-      <div class="card opt-card">
+      <header class="page-head"><div><h1>Settings</h1><p class="sub" id="s-sub"></p></div></header>
+      <section class="card">
         <h2>Playback</h2>
-        <div class="grid2">
-          <label>Crossfade <select id="o-crossfade">
-            <option value="0">off</option><option value="2">2 s</option><option value="4">4 s</option>
-            <option value="6">6 s</option><option value="8">8 s</option><option value="12">12 s</option></select></label>
-          <label>Lyrics on big monitors <select id="o-lyrics"><option value="true">on</option><option value="false">off</option></select></label>
-          <label>Votes needed to skip <select id="o-skipvotes">
-            <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
-        </div>
-        <div class="row wrap toggles" id="o-toggles"></div>
-      </div>
-      <div class="card opt-card">
+        <div class="setting"><div><div class="label">Crossfade</div><div class="desc">Blend the end of a track into the next one</div></div>
+          <select id="o-crossfade"><option value="0">off</option><option value="2">2 s</option><option value="4">4 s</option>
+            <option value="6">6 s</option><option value="8">8 s</option><option value="12">12 s</option></select></div>
+        <div class="setting"><div><div class="label">Autoplay</div><div class="desc">Add similar tracks when the queue runs out</div></div><button type="button" class="switch" data-k="autoplay"></button></div>
+        <div class="setting"><div><div class="label">SponsorBlock</div><div class="desc">Skip sponsor segments and non-music parts</div></div><button type="button" class="switch" data-k="sponsorblock"></button></div>
+        <div class="setting"><div><div class="label">Video</div><div class="desc">Show the video on the biggest colour monitor</div></div><button type="button" class="switch" data-k="video"></button></div>
+        <div class="setting"><div><div class="label">3D sound</div><div class="desc">The volume drops with the distance to the speakers</div></div><button type="button" class="switch" data-k="spatial"></button></div>
+        <div class="setting"><div><div class="label">Lyrics on big monitors</div><div class="desc">Show the current line under the title</div></div><button type="button" class="switch" data-k="lyrics"></button></div>
+        <div class="setting"><div><div class="label">Votes needed to skip</div><div class="desc">Players without the play right can vote to skip a track</div></div>
+          <select id="o-skipvotes"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></div>
+      </section>
+      <section class="card">
         <h2>Multiroom</h2>
-        <label>This computer <select id="o-follow"></select></label>
-        <p class="muted small" id="o-followers"></p>
-      </div>
-      <div class="card opt-card">
+        <div class="setting"><div><div class="label">Play along with</div><div class="desc" id="o-followers"></div></div><select id="o-follow"></select></div>
+      </section>
+      <section class="card">
         <h2>Quiet hours &amp; auto-stop</h2>
-        <div class="grid2">
-          <label>Quiet hours <span class="row tight"><input id="o-qfrom" type="time"> to <input id="o-qto" type="time"></span></label>
-          <label>During quiet hours <select id="o-quietmode">
-            <option value="pause">pause the music</option><option value="limit">limit the volume</option></select></label>
-          <label id="o-qvol-l">Volume limit <span class="row tight"><input id="o-quietvol" type="range" min="0" max="100" step="5"> <span id="o-qvolv"></span></span></label>
-          <label>Pause when nobody is near <select id="o-idlestop">
-            <option value="0">never</option><option value="5">after 5 min</option><option value="10">after 10 min</option>
-            <option value="15">after 15 min</option><option value="30">after 30 min</option><option value="60">after 60 min</option></select></label>
-        </div>
-        <p class="muted small"><span id="o-qnow"></span>Quiet hours use the clock of the Minecraft server. Leave both times empty to switch them off. "Pause when nobody is near" needs a Player Detector.</p>
-      </div>
-      <div class="card opt-card">
+        <div class="setting"><div><div class="label">Quiet hours</div><div class="desc">Minecraft server clock. Leave both empty to turn them off.</div></div>
+          <span class="row tight"><input id="o-qfrom" type="time"> to <input id="o-qto" type="time"></span></div>
+        <div class="setting"><div><div class="label">During quiet hours</div><div class="desc" id="o-qnow"></div></div>
+          <select id="o-quietmode"><option value="pause">Pause the music</option><option value="limit">Limit the volume</option></select></div>
+        <div class="setting" id="o-qvol-l"><div><div class="label">Volume limit</div></div>
+          <span class="row tight"><input id="o-quietvol" type="range" min="0" max="100" step="5"><span id="o-qvolv" class="val"></span></span></div>
+        <div class="setting"><div><div class="label">Pause when nobody is near</div><div class="desc">Needs a Player Detector</div></div>
+          <select id="o-idlestop"><option value="0">never</option><option value="5">after 5 min</option><option value="10">after 10 min</option>
+            <option value="15">after 15 min</option><option value="30">after 30 min</option><option value="60">after 60 min</option></select></div>
+      </section>
+      <section class="card">
         <h2>Alarms</h2>
-        <ul id="alarms" class="alarms"></ul>
-        <form id="f-alarm" class="row wrap">
-          <input id="al-time" type="time" required>
-          <span id="al-days" class="days"></span>
-          <select id="al-pl" required></select>
-          <label class="row tight small">Volume <input id="al-vol" type="range" min="0" max="300" step="10" value="100"> <span id="al-volv">100%</span></label>
+        <ul id="alarms" class="rows"></ul>
+        <form id="f-alarm" class="alarm-form">
+          <input id="al-time" type="time" required title="Time">
+          <select id="al-pl" required title="Playlist"></select>
           <input id="al-name" placeholder="Name (optional)" maxlength="40">
-          <button type="submit">Add alarm</button>
+          <span id="al-days" class="chips-row"></span>
+          <span class="row tight"><span class="small">Volume</span><input id="al-vol" type="range" min="0" max="300" step="10" value="100"><span id="al-volv" class="val">100%</span></span>
+          <button type="submit" class="primary">Add alarm</button>
         </form>
-        <p class="muted small">At that time (Minecraft server clock) the computer plays the playlist. Up to 10 alarms.</p>
-      </div>
+        <p class="note">Plays the playlist at that time on the chosen days (Minecraft server clock). Up to 10 alarms.</p>
+      </section>
     </section>
   </main>
 
   <footer id="bar">
     <div class="bar-left">
-      <img id="bar-cover" alt="">
-      <div class="bar-meta"><div id="bar-title" class="ellip">Nothing playing</div><div id="bar-author" class="muted small ellip"></div></div>
+      <div class="thumb" id="bar-cover"></div>
+      <div class="bar-meta"><div id="bar-title" class="ellip">Nothing playing</div><div id="bar-author" class="sub ellip"></div></div>
       <button id="bar-fav" class="icon-btn" title="Add to Favorites"></button>
     </div>
     <div class="bar-mid">
       <div class="bar-btns">
-        <button id="b-shuffle" class="icon-btn" data-set="shuffle" title="Shuffle"></button>
+        <button id="b-shuffle" class="icon-btn" title="Shuffle"></button>
         <button id="b-prev" class="icon-btn" title="Previous"></button>
         <button id="b-play" class="play-btn" title="Play / pause (space)"></button>
         <button id="b-next" class="icon-btn" title="Next"></button>
-        <button id="b-loop" class="icon-btn" data-set="loop" title="Repeat"></button>
-        <button id="b-vote" class="ghost small" hidden></button>
+        <button id="b-loop" class="icon-btn" title="Repeat"></button>
       </div>
       <div class="bar-prog"><span id="pos">0:00</span><div id="progress"><div id="fill"></div></div><span id="dur">0:00</span></div>
     </div>
     <div class="bar-right">
+      <button id="b-vote" class="small" hidden></button>
       <button id="b-lyrics" class="icon-btn" title="Lyrics"></button>
       <button id="b-queue" class="icon-btn" title="Queue"></button>
+      <button id="b-device" class="icon-btn device" title="Choose a computer"><span id="b-devicon"></span><span id="b-devname" class="ellip"></span></button>
       <span id="b-volicon" class="ic"></span>
       <input id="volume" type="range" min="0" max="300" step="10" title="Volume">
-      <span id="volv" class="small muted"></span>
+      <span id="volv" class="val"></span>
     </div>
   </footer>
   <nav id="mnav" class="mnav"></nav>
