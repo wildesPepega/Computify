@@ -11,6 +11,7 @@
 <body>
 <header>
   <h1>cctyt</h1>
+  <select id="pc" title="Player computer" hidden></select>
   <span id="who"></span>
   <button id="logout" class="ghost" hidden>Sign out</button>
 </header>
@@ -56,16 +57,30 @@
         <button data-set="spatial" id="t-spatial">3D sound</button>
       </div>
       <p id="offline" class="msg" hidden>The player computer is offline.</p>
+      <p id="nopc" class="msg" hidden>No player computer you may control is online. Ask its owner to allow you (ytplayer allow &lt;name&gt;) or sign in near an unclaimed computer.</p>
     </div>
   </section>
 
   <section class="card">
     <form id="f-search" class="row">
-      <input id="q" placeholder="Search or paste a YouTube link / playlist" autocomplete="off">
+      <input id="q" placeholder="Search, or paste a YouTube / Spotify / Deezer / Apple Music link" autocomplete="off">
       <button type="submit">Search</button>
     </form>
     <p id="search-msg" class="msg"></p>
     <ol id="results" class="list"></ol>
+  </section>
+
+  <section class="card" id="rights" hidden>
+    <h2>Rights</h2>
+    <p id="r-open" class="muted" hidden>This computer is unclaimed: everyone near it can control it.
+      <button type="button" id="claim">Claim it</button></p>
+    <p id="r-info" class="muted"></p>
+    <ul id="r-users" class="chips"></ul>
+    <form id="f-user" class="row" hidden>
+      <input id="newuser" placeholder="Minecraft name" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" required>
+      <button type="submit">Allow</button>
+    </form>
+    <p class="muted small">Players with rights can use this player in the dashboard and, while they are near its Player Detector, on its monitors.</p>
   </section>
 
   <section class="card">

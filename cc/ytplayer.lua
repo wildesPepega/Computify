@@ -6,6 +6,11 @@
              (values are saved, afterwards just run "ytplayer")
              ytplayer setup      stereo: assign speakers to left / right / both
              ytplayer webtest <name>   check Player Detector + Chat Box for web logins
+             ytplayer rights     show who may use this player
+             ytplayer owner <name>     set the owner (manages rights, also in the web dashboard)
+             ytplayer allow <name>     / ytplayer deny <name>: add / remove a player
+             With an owner or users, monitors and keyboard only work while one of them is
+             within ytplayer.lockrange (8) blocks of a Player Detector (ytplayer.lock).
   Options:   set ytplayer.scale 0.5        fixed text scale for monitors (default: auto)
              set ytplayer.roles monitor_0=now,monitor_1=list
                                           roles: full | now | list | art
@@ -32,7 +37,10 @@ settings.define("ytplayer.autoplay", { description = "Continue with related trac
 settings.define("ytplayer.autoupdate", { description = "Update this program from the server on start", type = "boolean", default = true })
 settings.define("ytplayer.speakers", { description = "Stereo roles, e.g. speaker_0=left,speaker_1=right (ytplayer setup)", type = "string", default = "" })
 settings.define("ytplayer.web", { description = "Connect to the web dashboard (remote control)", type = "boolean", default = true })
-settings.define("ytplayer.webusers", { description = "Minecraft names allowed to sign in on the web (empty = everyone nearby)", type = "string", default = "" })
+settings.define("ytplayer.owner", { description = "Owner (Minecraft name): manages rights, see 'ytplayer rights'", type = "string", default = "" })
+settings.define("ytplayer.users", { description = "Players who may use this player (comma separated)", type = "string", default = "" })
+settings.define("ytplayer.lock", { description = "With owner/users: monitors and keyboard only work while one of them is near the Player Detector", type = "boolean", default = true })
+settings.define("ytplayer.lockrange", { description = "Player Detector range for the lock (blocks)", type = "number", default = 8 })
 settings.define("ytplayer.webrange", { description = "Player Detector range for web logins (blocks)", type = "number", default = 16 })
 settings.define("ytplayer.hidequeue", { description = "Displays with a hidden queue (set via the Queue button)", type = "string", default = "" })
 
@@ -57,6 +65,88 @@ local function sendPrivate(box, text, player)
 end
 
 -- --------------------------------------------------------- Stereo setup ----
+-- ------------------------------------------------------------- Rights -------
+-- owner: manages users (CLI / web dashboard). users: may control the player. Nobody set =
+-- open for everyone (old behaviour).
+local function nameOk(n) return type(n) == "string" and #n >= 3 and #n <= 16 and not n:find("[^%w_]") end
+local function aclOwner()
+  local o = settings.get("ytplayer.owner") or ""
+  return nameOk(o) and o or nil
+end
+local function aclUsers()
+  local out = {}
+  for n in (settings.get("ytplayer.users") or ""):gmatch("[^,%s]+") do
+    if nameOk(n) then out[#out + 1] = n end
+  end
+  return out
+end
+local function aclOpen() return aclOwner() == nil and #aclUsers() == 0 end
+local function isOwner(name)
+  local o = aclOwner()
+  return o ~= nil and type(name) == "string" and o:lower() == name:lower()
+end
+local function hasRights(name)
+  if type(name) ~= "string" then return false end
+  if isOwner(name) then return true end
+  for _, u in ipairs(aclUsers()) do
+    if u:lower() == name:lower() then return true end
+  end
+  return false
+end
+local function setUsers(list)
+  local seen, out = {}, {}
+  for _, n in ipairs(list) do
+    if nameOk(n) and not seen[n:lower()] and not isOwner(n) then seen[n:lower()] = true; out[#out + 1] = n end
+  end
+  settings.set("ytplayer.users", table.concat(out, ","))
+  settings.save()
+end
+local function addUser(n) local l = aclUsers(); l[#l + 1] = n; setUsers(l) end
+local function removeUser(n)
+  local l = {}
+  for _, u in ipairs(aclUsers()) do if u:lower() ~= n:lower() then l[#l + 1] = u end end
+  setUsers(l)
+end
+local function setOwner(n)
+  settings.set("ytplayer.owner", n or "")
+  settings.save()
+  if n then removeUser(n) end
+end
+local function rightsText()
+  if aclOpen() then return "open: everyone may use this player" end
+  local u = aclUsers()
+  return "owner " .. (aclOwner() or "-") .. ", users: " .. (#u > 0 and table.concat(u, ", ") or "-")
+end
+
+-- the old web whitelist becomes the user list
+do
+  local old = settings.get("ytplayer.webusers")
+  if type(old) == "string" and old:find("%S") and (settings.get("ytplayer.users") or "") == "" then
+    settings.set("ytplayer.users", old)
+  end
+  if old ~= nil then settings.unset("ytplayer.webusers"); settings.save() end
+end
+
+if args[1] == "rights" or args[1] == "owner" or args[1] == "allow" or args[1] == "deny" then
+  local cmd, name = args[1], args[2]
+  if cmd ~= "rights" then
+    if cmd == "owner" and name == "-" then
+      setOwner(nil)
+    elseif not nameOk(name) then
+      error("Usage: ytplayer " .. cmd .. " <minecraft name>" .. (cmd == "owner" and "   (- = no owner)" or ""), 0)
+    elseif cmd == "owner" then setOwner(name)
+    elseif cmd == "allow" then addUser(name)
+    else removeUser(name) end
+  end
+  print("Rights: " .. rightsText())
+  if not aclOpen() then
+    print("Lock: " .. (settings.get("ytplayer.lock") == false and "off" or
+      ("monitors/keyboard only work while one of them is within " ..
+       (settings.get("ytplayer.lockrange") or 8) .. " blocks of the Player Detector")))
+  end
+  return
+end
+
 local function parseSpeakerRoles()
   local out = {}
   for name, role in (settings.get("ytplayer.speakers") or ""):gmatch("([^,=%s]+)%s*=%s*(%a+)") do
@@ -122,8 +212,7 @@ if args[1] == "webtest" then
     local ok, why = sendPrivate(box, "cctyt test message (only you can see this)", name)
     print("  private message -> " .. (ok and "sent" or ("FAILED: " .. tostring(why))))
   end
-  local wl = settings.get("ytplayer.webusers") or ""
-  print("Whitelist (ytplayer.webusers): " .. (wl ~= "" and wl or "(everyone)"))
+  print("Rights: " .. rightsText())
   print("Web connection enabled: " .. tostring(settings.get("ytplayer.web") ~= false))
   return
 end
@@ -217,6 +306,7 @@ local displays, displayByName, speakers = {}, {}, {}
 local TERM = term.current()
 local needRedraw, needRescan = true, false
 local jobs = {}
+local lockState = { t = nil, ok = true, why = nil } -- cached result of the rights lock check
 
 local function dirty()
   needRedraw = true
@@ -298,7 +388,8 @@ end
 
 local function api(path, params)
   local url = SERVER .. path .. query(params)
-  local h, err, resp = http.get(url)
+  -- music links (Spotify playlists, ...) are converted by the server and can take a while
+  local h, err, resp = http.get({ url = url, timeout = 150 })
   local body
   if h then body = h.readAll(); h.close()
   elseif resp then body = resp.readAll(); resp.close() end
@@ -493,7 +584,9 @@ end
 local function doSearch(q)
   q = (q or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if q == "" then return end
-  local looksLikeLink = q:match("^%a+://") or q:match("youtu%.?be") or q:match("youtube%.com")
+  local looksLikeLink = q:match("^%a+://") or q:match("^spotify:") or q:match("youtu%.?be") or q:match("youtube%.com")
+    or q:match("spotify%.") or q:match("deezer%.") or q:match("tidal%.com") or q:match("music%.apple%.com")
+    or q:match("soundcloud%.com")
   setStatus(looksLikeLink and "Loading link..." or ("Searching: " .. q))
   addJob(function()
     local ok, res = pcall(api, "/api/resolve", { q = q, limit = 25 })
@@ -864,6 +957,26 @@ local function computeLayout(w, h, role, canArt, showList)
   local wantList = canList and showList ~= false
   local wantArt = canArt and (role == "full" or role == "now")
 
+  if wantArt and not wantList and w >= 40 and avH >= 24 then
+    -- Big screens, laid out like Spotify's "now playing": cover, title + artist on the left,
+    -- full-width progress bar with times below, big icon buttons with play in the middle,
+    -- a row with the other options at the bottom.
+    local k = (w >= 84 and avH >= 48) and 2 or 1 -- icon scale on very big screens
+    local reserve = 9 + 3 * k -- gap, 2 info, gap, bar, times, gap, buttons, gap, options
+    local cH = math.min(avH - reserve - 1, math.floor((w - 2) * 3 / 8))
+    local cW = math.min(w - 2, math.floor(cH * 8 / 3 + 0.5))
+    local bw = math.min(w - 2, math.max(cW, 40))
+    local bx = math.floor((w - bw) / 2) + 1
+    local y = top + math.max(0, math.floor((avH - cH - reserve) / 2))
+    L.big = true
+    L.art = { x = math.floor((w - cW) / 2) + 1, y = y, w = cW, h = cH }
+    y = y + cH + 1
+    L.info = { x = bx, y = y, w = bw, h = 2, left = true }
+    L.progress = { x = bx, y = y + 3, w = bw, h = 2 }
+    L.bigControls = { x = bx, y = y + 6, w = bw, h = 3 * k, k = k }
+    L.options = { x = bx, y = y + 7 + 3 * k, w = bw, h = 1 }
+    return L
+  end
   if wantArt and not wantList then
     -- Fullscreen player (like Spotify): cover centred, below it title, progress bar and controls.
     -- Cover is 16:9 -> 8:3 in text cells (cell = 2x3 square sub-pixels).
@@ -1199,13 +1312,31 @@ local function drawInfo(d, r)
     return
   end
   title, sub = trunc(title, r.w), trunc(sub, r.w)
-  put(t, centerX(r, #title), r.y, title, FG, BG)
-  put(t, centerX(r, #sub), r.y + 1, sub, DIM, BG)
+  put(t, r.left and r.x or centerX(r, #title), r.y, title, FG, BG)
+  put(t, r.left and r.x or centerX(r, #sub), r.y + 1, sub, DIM, BG)
 end
 
 local function drawProgress(d, r, noHit)
   local t = d.win
   local pos, dur = curPos(), S.dur
+  if r.h >= 2 then
+    -- big layout: bar over the full width, times below it at both ends
+    local bw = r.w
+    local filled = (dur and dur > 0) and math.floor(bw * clamp(pos / dur, 0, 1) + 0.5) or 0
+    t.setCursorPos(r.x, r.y)
+    t.blit(("\140"):rep(bw), ACC:rep(filled) .. PANEL:rep(bw - filled), BG:rep(bw))
+    local left, right = fmtTime(pos), fmtTime(dur)
+    put(t, r.x, r.y + 1, left, DIM, BG)
+    put(t, r.x + r.w - #right, r.y + 1, right, DIM, BG)
+    if S.buffering and S.playing then
+      local s = trunc("Buffering...", bw - #left - #right - 2)
+      put(t, centerX(r, #s), r.y + 1, s, FG, BG)
+    end
+    if dur and dur > 0 and not noHit then
+      hit(d, r.x, r.y, bw, 2, function(x) seek((x - r.x) / math.max(1, bw - 1) * dur) end)
+    end
+    return
+  end
   local left, right = fmtTime(pos), fmtTime(dur)
   local bx, bw = r.x + #left + 1, r.w - #left - #right - 2
   if bw < 6 then left, right, bx, bw = "", "", r.x, r.w end
@@ -1266,6 +1397,123 @@ local function drawControls(d, r)
     local fn = b[2]
     hit(d, x, r.y, #lbl, 1, function() fn(d) end)
     x = x + #lbl + 1
+  end
+end
+
+-- Pixel icons for big screens: 2x3 pixels per character (teletext chars 128..159).
+local ICONS = {
+  play = { "...######...", ".##########.", "####..######", "####...#####", "####....####",
+           "####...#####", "####..######", ".##########.", "...######..." },
+  pause = { "...######...", ".##########.", "###..##..###", "###..##..###", "###..##..###",
+            "###..##..###", "###..##..###", ".##########.", "...######..." },
+  prev = { "........", "##....##", "##...###", "##..####", "##.#####", "##..####", "##...###", "##....##", "........" },
+  shuffle = { "........", "##...###", "..#...##", "...#.#.#", "....#...", "...#.#.#", "..#...##", "##...###", "........" },
+  rep = { "........", "....#...", ".######.", "#...#..#", "#......#", "#..#...#", ".######.", "...#....", "........" },
+}
+ICONS.next = {}
+for i, row in ipairs(ICONS.prev) do ICONS.next[i] = row:reverse() end
+
+local scaled = {}
+local function scaleIcon(rows, k)
+  if k == 1 then return rows end
+  local key = rows[1] .. rows[3] .. rows[5] .. rows[7] .. k
+  if not scaled[key] then
+    local out = {}
+    for _, r in ipairs(rows) do
+      local wide = r:gsub(".", function(c) return c:rep(k) end)
+      for _ = 1, k do out[#out + 1] = wide end
+    end
+    scaled[key] = out
+  end
+  return scaled[key]
+end
+
+local function drawIcon(t, x, y, rows, fg, bg)
+  local w = #rows[1]
+  for cy = 0, math.ceil(#rows / 3) - 1 do
+    local ch, fgs, bgs = {}, {}, {}
+    for cx = 0, math.ceil(w / 2) - 1 do
+      local function px(dx, dy)
+        local row = rows[cy * 3 + dy + 1]
+        return row ~= nil and row:sub(cx * 2 + dx + 1, cx * 2 + dx + 1) == "#"
+      end
+      -- the bottom-right pixel has no bit: if it is set, draw the inverse with swapped colours
+      local br = px(1, 2)
+      local bits = { px(0, 0), px(1, 0), px(0, 1), px(1, 1), px(0, 2) }
+      local v = 0
+      for i = 1, 5 do if bits[i] ~= br then v = v + 2 ^ (i - 1) end end
+      ch[#ch + 1] = string.char(128 + v)
+      fgs[#fgs + 1] = br and bg or fg
+      bgs[#bgs + 1] = br and fg or bg
+    end
+    t.setCursorPos(x, y + cy)
+    t.blit(table.concat(ch), table.concat(fgs), table.concat(bgs))
+  end
+end
+
+local function cycleLoop()
+  S.loop = ({ off = "all", all = "one", one = "off" })[S.loop]
+  dirty()
+end
+
+local function drawBigControls(d, r)
+  local t = d.win
+  local items = {
+    { ICONS.shuffle, 4, function() S.shuffle = not S.shuffle; dirty() end, S.shuffle and ACC or DIM },
+    { ICONS.prev, 4, prevTrack, FG },
+    { S.playing and ICONS.pause or ICONS.play, 6, togglePlay, FG },
+    { ICONS.next, 4, function() nextTrack(false) end, FG },
+    { ICONS.rep, 4, cycleLoop, S.loop ~= "off" and ACC or DIM },
+  }
+  local k = r.k or 1
+  local gap = k == 2 and 8 or r.w >= 50 and 5 or 3
+  local total = -gap
+  for _, it in ipairs(items) do total = total + it[2] * k + gap end
+  local x = centerX(r, total)
+  for i, it in ipairs(items) do
+    local iw = it[2] * k
+    drawIcon(t, x, r.y, scaleIcon(it[1], k), it[4], BG)
+    if i == 5 and S.loop == "one" then put(t, x + 2 * k, r.y + k, "1", ACC, BG) end
+    local fn = it[3]
+    hit(d, x - 1, r.y, iw + 2, 3 * k, function() fn(d) end)
+    x = x + iw + gap
+  end
+end
+
+-- bottom row of the big layout: options left, volume slider right
+local function drawOptions(d, r)
+  local t = d.win
+  local opts = {
+    { "Vid", toggleVideo, S.video },
+    { "Auto", toggleAutoplay, S.autoplay },
+    { "3D", toggleSpatial, S.spatial },
+    { "SB", toggleSB, S.sponsorblock },
+    { "...", function() d.menu = true; dirty() end, false },
+  }
+  local x = r.x
+  for _, o in ipairs(opts) do
+    local lbl = " " .. o[1] .. " "
+    if x + #lbl - 1 > r.x + r.w - 1 then break end
+    put(t, x, r.y, lbl, FG, o[3] and ACC or PANEL)
+    local fn = o[2]
+    hit(d, x, r.y, #lbl, 1, function() fn(d) end)
+    x = x + #lbl + 1
+  end
+  -- volume: "- ======---- + 100%"
+  local pct = string.format("%3d%%", math.floor(S.volume * 100 + 0.5))
+  local room = r.x + r.w - x - 1
+  local sw = clamp(room - #pct - 6, 0, 16)
+  if sw >= 4 then
+    local sx = r.x + r.w - #pct - sw - 4
+    put(t, sx - 2, r.y, "-", FG, PANEL)
+    hit(d, sx - 2, r.y, 1, 1, function() setVolume(S.volume - 0.1) end)
+    local filled = math.floor(sw * clamp(S.volume / 3, 0, 1) + 0.5)
+    t.setCursorPos(sx, r.y)
+    t.blit(("\140"):rep(sw), FG:rep(filled) .. PANEL:rep(sw - filled), BG:rep(sw))
+    hit(d, sx, r.y, sw, 1, function(px) setVolume((px - sx + 1) / sw * 3) end)
+    put(t, sx + sw + 1, r.y, "+", FG, PANEL)
+    hit(d, sx + sw + 1, r.y, 1, 1, function() setVolume(S.volume + 0.1) end)
+    put(t, r.x + r.w - #pct, r.y, pct, DIM, BG)
   end
 end
 
@@ -1467,6 +1715,15 @@ local function drawMenu(d)
     { "Web dashboard", S.webOnline and SERVER:gsub("^%a+://", "") or "offline", function()
         setStatus("Open " .. SERVER .. " in a browser, sign in with your Minecraft name", false, 10)
       end },
+    { "Rights", aclOpen() and "open" or ((aclOwner() or "-") .. " +" .. #aclUsers()), function()
+        setStatus(rightsText() .. ". Manage: web dashboard or 'ytplayer allow <name>'", false, 12)
+      end },
+    { "Lock (rights holders nearby)", aclOpen() and "-" or onoff(settings.get("ytplayer.lock") ~= false), function()
+        if aclOpen() then return setStatus("Set an owner first: ytplayer owner <name>", false, 8) end
+        settings.set("ytplayer.lock", settings.get("ytplayer.lock") == false)
+        settings.save()
+        lockState.t = nil
+      end },
     { "Web: sign out all", "", function()
         if S.controlWs and pcall(S.controlWs.send, textutils.serialiseJSON({ type = "revoke_all" })) then
           setStatus("All web sessions signed out")
@@ -1514,6 +1771,8 @@ local function renderDisplay(d)
     if L.info then drawInfo(d, L.info) end
     if L.progress then drawProgress(d, L.progress) end
     if L.controls then drawControls(d, L.controls) end
+    if L.bigControls then drawBigControls(d, L.bigControls) end
+    if L.options then drawOptions(d, L.options) end
     if L.list then drawList(d, L.list) end
   end
   t.setVisible(true)
@@ -1554,9 +1813,9 @@ local function tickDisplay(d)
   if L.mini then return renderDisplay(d) end
   local r = L.progress
   if r then
-    put(d.win, r.x, r.y, (" "):rep(r.w), FG, BG)
+    for y = r.y, r.y + r.h - 1 do put(d.win, r.x, y, (" "):rep(r.w), FG, BG) end
     drawProgress(d, r, true)
-    flushRows(d, r.y, r.y)
+    flushRows(d, r.y, r.y + r.h - 1)
   end
 end
 
@@ -1703,15 +1962,6 @@ local function identity()
   return cid, secret
 end
 
-local function webAllowed(name)
-  local list = settings.get("ytplayer.webusers") or ""
-  if not list:find("%S") then return true end
-  for n in list:gmatch("[^,%s]+") do
-    if n:lower() == name:lower() then return true end
-  end
-  return false
-end
-
 -- Advanced Peripherals renamed its types (playerDetector -> player_detector, ...)
 local function findAny(...)
   for _, t in ipairs({ ... }) do
@@ -1738,7 +1988,7 @@ end
 
 -- returns ok, reason
 local function deliverCode(player, code)
-  if not webAllowed(player) then return false, "not whitelisted" end
+  if not aclOpen() and not hasRights(player) then return false, "no rights on this computer" end
   local det = findAny("player_detector", "playerDetector")
   if det then
     local range = tonumber(settings.get("ytplayer.webrange")) or 16
@@ -1763,6 +2013,7 @@ local function webState()
     type = "state", playing = S.playing, pos = curPos(), dur = S.dur, idx = S.idx,
     volume = S.volume, loop = S.loop, shuffle = S.shuffle, autoplay = S.autoplay,
     sponsorblock = S.sponsorblock, video = S.video, spatial = S.spatial, buffering = S.buffering,
+    owner = aclOwner(), users = aclUsers(), lock = settings.get("ytplayer.lock") ~= false,
   })
 end
 
@@ -1787,6 +2038,31 @@ end
 
 local function webCommand(m)
   local c, by = m.cmd, toCC(tostring(m.by or "web"))
+  -- the server checks rights too; the computer has the final say (rights may have changed)
+  if not aclOpen() and not hasRights(m.by) then
+    return setStatus("Web: " .. by .. " has no rights here", true)
+  end
+  if c == "perm" then
+    local p = m.player
+    if m.action == "claim" then
+      if not aclOpen() or not nameOk(m.by) then return end
+      setOwner(m.by)
+      setStatus(by .. " is now the owner")
+    elseif not isOwner(m.by) then
+      return setStatus("Web: only the owner can change rights", true)
+    elseif m.action == "add" and nameOk(p) then
+      addUser(p); setStatus(by .. " allowed " .. p)
+    elseif m.action == "remove" and nameOk(p) then
+      removeUser(p); setStatus(by .. " removed " .. p)
+    elseif m.action == "owner" and nameOk(p) then
+      local old = aclOwner()
+      setOwner(p)
+      if old then addUser(old) end
+      setStatus(p .. " is now the owner")
+    end
+    lockState.t = nil
+    return
+  end
   if c == "toggle" then togglePlay()
   elseif c == "next" then nextTrack(false)
   elseif c == "prev" then prevTrack()
@@ -1874,6 +2150,39 @@ local function controlLoop()
   end
 end
 
+-- ------------------------------------------------------------- Lock ---------
+-- Monitors do not tell who touched them. With owner/users set, input is accepted while one of
+-- them is within ytplayer.lockrange blocks of the Player Detector.
+local function canControlHere()
+  if aclOpen() or settings.get("ytplayer.lock") == false then return true end
+  local now = os.clock()
+  if lockState.t and now - lockState.t < 1 then return lockState.ok, lockState.why end
+  local ok, why = false, nil
+  local det = findAny("player_detector", "playerDetector")
+  if not det then
+    why = "nodet"
+  else
+    local range = tonumber(settings.get("ytplayer.lockrange")) or 8
+    local okc, list = pcall(det.getPlayersInRange, range)
+    if okc and type(list) == "table" then
+      for _, n in ipairs(list) do
+        if hasRights(n) then ok = true; break end
+      end
+    else
+      local names = aclUsers()
+      names[#names + 1] = aclOwner()
+      for _, n in ipairs(names) do
+        if playerNear(det, range, n) then ok = true; break end
+      end
+    end
+    if not ok then why = "far" end
+  end
+  lockState = { t = now, ok = ok, why = why }
+  return ok, why
+end
+
+local INPUT_EVENTS = { monitor_touch = true, mouse_click = true, mouse_scroll = true, char = true, paste = true, key = true }
+
 -- ----------------------------------------------------------- Input ----------
 local function touch(name, x, y)
   local d = displayByName[name]
@@ -1901,6 +2210,19 @@ local function mainLoop()
   while true do
     local ev = { os.pullEventRaw() }
     local e = ev[1]
+    if INPUT_EVENTS[e] or e == "terminate" then
+      local ok, why = canControlHere()
+      if not ok then
+        -- without a Player Detector Ctrl+T still works, so nobody is locked out for good
+        if e == "terminate" and why == "nodet" then return end
+        local msg = why == "nodet" and "Locked: a Player Detector is needed" or
+          ("Locked: only " .. table.concat((function()
+            local l = aclUsers(); table.insert(l, 1, aclOwner()); return l
+          end)(), ", ") .. " (nearby)")
+        if S.status ~= toCC(msg) then setStatus(msg, true, 4) end
+        e = "locked"
+      end
+    end
     if e == "terminate" then
       return
     elseif e == "timer" and ev[2] == tick then
@@ -1977,9 +2299,12 @@ end
 
 math.randomseed(os.epoch("utc"))
 term.setCursorBlink(false)
+local nativePullEvent = os.pullEvent
+os.pullEvent = os.pullEventRaw
 rescan()
 
 local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop, controlLoop)
+os.pullEvent = nativePullEvent
 restore()
 if not ok and err ~= "Terminated" then printError(err) end
 print("YT-Player stopped.")

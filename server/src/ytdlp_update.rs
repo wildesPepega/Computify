@@ -52,7 +52,7 @@ pub async fn ensure(dir: &Path) -> Result<Option<String>> {
     }
 
     let url = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{latest}/{}.zip", exe_name());
-    eprintln!("[yt-dlp] downloading {latest} ...");
+    info!("yt-dlp", "downloading {latest} ...");
     let client = reqwest::Client::builder().timeout(Duration::from_secs(600)).user_agent("ccyt-server").build()?;
     let resp = client.get(&url).send().await?.error_for_status()?;
     let bytes = resp.bytes().await?;
@@ -81,7 +81,7 @@ pub async fn ensure(dir: &Path) -> Result<Option<String>> {
         Ok(())
     })
     .await??;
-    eprintln!("[yt-dlp] installed {latest}");
+    good!("yt-dlp", "installed {latest}");
     Ok(Some(latest))
 }
 
@@ -91,7 +91,7 @@ pub fn spawn_auto_update(dir: PathBuf) {
         loop {
             tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
             if let Err(e) = ensure(&dir).await {
-                eprintln!("[yt-dlp] update failed: {e:#}");
+                fail!("yt-dlp", "update failed: {e:#}");
             }
         }
     });

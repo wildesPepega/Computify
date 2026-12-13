@@ -4,7 +4,14 @@
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, sans-serif; }
 header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
 header h1 { font-size: 18px; margin: 0; color: var(--acc); }
+#pc { margin-left: auto; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: #0c0c0c; color: var(--fg); font: inherit; }
 #who { margin-left: auto; color: var(--dim); }
+#pc:not([hidden]) + #who { margin-left: 0; }
+.chips { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.chips li { display: flex; align-items: center; gap: 6px; background: #2a2a2a; border-radius: 16px; padding: 4px 6px 4px 12px; }
+.chips li.owner { background: var(--acc); }
+.chips button { padding: 2px 8px; border-radius: 12px; }
+.small { font-size: 13px; }
 main { max-width: 900px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
 .narrow { max-width: 420px; margin: 40px auto; width: 100%; }

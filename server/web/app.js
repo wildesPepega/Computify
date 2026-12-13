@@ -2,6 +2,8 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let state = null;
+let info = null; // last /api/web/state answer (computer, role, rights)
+let pc = localStorage.getItem("ccyt_pc") || ""; // selected computer id
 let shownAt = 0;
 let dragVol = false;
 
@@ -45,7 +47,8 @@ function trackRow(t, buttons, cur) {
   return li;
 }
 
-const cmd = (c) => call("POST", "/api/web/cmd", c).then(poll).catch((e) => msg($("search-msg"), e.message, true));
+const cmd = (c) => call("POST", "/api/web/cmd", Object.assign({ cid: pc || undefined }, c))
+  .then(poll).catch((e) => msg($("search-msg"), e.message, true));
 
 // ------------------------------------------------------------------ login --
 let loginName = "";
@@ -162,16 +165,81 @@ function render() {
   }
 }
 
+// ------------------------------------------------------------- computers --
+let pcSig = "";
+async function loadComputers() {
+  const r = await call("GET", "/api/web/computers");
+  const list = r.computers || [];
+  $("who").textContent = r.player;
+  if (!list.some((c) => c.cid === pc)) pc = list.length ? list[0].cid : "";
+  localStorage.setItem("ccyt_pc", pc);
+  const sig = list.map((c) => `${c.cid}|${c.label}|${c.playing}`).join(",") + pc;
+  if (sig !== pcSig) {
+    pcSig = sig;
+    const sel = $("pc");
+    sel.replaceChildren(...list.map((c) =>
+      el("option", { value: c.cid, textContent: `${c.playing ? "\u25B6 " : ""}${c.label}`, selected: c.cid === pc })));
+    sel.hidden = list.length < 2;
+  }
+  $("nopc").hidden = list.length > 0;
+  return list.length > 0;
+}
+$("pc").onchange = () => {
+  pc = $("pc").value;
+  localStorage.setItem("ccyt_pc", pc);
+  queueSig = "";
+  poll();
+};
+
+function renderRights() {
+  const r = info;
+  const canSee = r && r.online && r.role;
+  $("rights").hidden = !canSee;
+  if (!canSee) return;
+  const open = r.role === "open";
+  $("r-open").hidden = !open;
+  $("f-user").hidden = r.role !== "owner";
+  $("r-info").textContent = open ? "" :
+    r.role === "owner" ? "You own this computer." : `Owner: ${r.owner || "-"}. You may use this player.`;
+  const sig = JSON.stringify([r.role, r.owner, r.users]);
+  if ($("r-users").dataset.sig === sig) return;
+  $("r-users").dataset.sig = sig;
+  const chips = [];
+  if (r.owner) chips.push(el("li", { className: "owner", title: "Owner" }, `${r.owner} (owner)`));
+  for (const u of r.users || []) {
+    const li = el("li", {}, u);
+    if (r.role === "owner") {
+      li.append(el("button", { textContent: "make owner", title: `Make ${u} the owner`, onclick: () => {
+        if (confirm(`Make ${u} the owner of this computer? You keep your rights as a user.`)) cmd({ cmd: "perm", action: "owner", player: u });
+      } }));
+      li.append(el("button", { textContent: "\u2715", title: `Remove ${u}`, onclick: () => cmd({ cmd: "perm", action: "remove", player: u }) }));
+    }
+    chips.push(li);
+  }
+  $("r-users").replaceChildren(...chips);
+}
+$("claim").onclick = () => cmd({ cmd: "perm", action: "claim" });
+$("f-user").onsubmit = (ev) => {
+  ev.preventDefault();
+  const player = $("newuser").value.trim();
+  $("newuser").value = "";
+  cmd({ cmd: "perm", action: "add", player });
+};
+
 async function poll() {
   try {
-    const r = await call("GET", "/api/web/state");
+    const any = await loadComputers();
     show(true);
-    $("who").textContent = `${r.player} @ ${r.label || "?"}`;
+    if (!any) { info = null; state = null; renderRights(); $("offline").hidden = true; return; }
+    const r = await call("GET", `/api/web/state?cid=${encodeURIComponent(pc)}`);
+    info = r;
     state = r.online ? Object.assign({ online: true }, r.state || {}) : { online: false };
     shownAt = Date.now();
     render();
+    renderRights();
   } catch (e) {
     if (e.status === 401) show(false);
+    else if (e.status === 403) { pcSig = ""; pc = ""; }
   }
 }
 

@@ -8,11 +8,16 @@
 //!  1. The browser posts a Minecraft name to /api/web/login.
 //!  2. For every online player computer the server creates a random one-time code (40 bit,
 //!     5 minutes, 5 attempts), stores only its hash and sends the code to that computer.
-//!  3. The computer checks its whitelist and, with a Player Detector, that the player is
-//!     nearby, then sends the code privately via the Chat Box (sendMessageToPlayer): only that
+//!  3. The computer checks the player's rights and, with a Player Detector, that the player is
+//!     nearby, then sends the code privately via the Chat Box: only that
 //!     player sees it. Computers that refuse report back and their code is deleted at once.
 //!  4. The browser posts name + code to /api/web/verify and gets a session cookie
-//!     (HttpOnly, SameSite=Strict, 30 days) bound to that player and that computer.
+//!     (HttpOnly, SameSite=Strict, 30 days) for that player.
+//!
+//! Rights: every computer reports its owner and users (settings on the computer, which also
+//! re-checks every command). A signed-in player controls the computers that list them. A
+//! computer without owner/users can only be controlled by sessions whose code came from it.
+//! The owner manages users from the dashboard; an open computer can be claimed from it.
 //!
 //! Hardening: rate limits per IP and per name, sessions/secrets stored as SHA-256 hashes,
 //! POSTs need the custom header X-CCYT-Web (forces a CORS preflight, which is never allowed),
@@ -51,6 +56,47 @@ struct Client {
     tx: mpsc::UnboundedSender<String>,
     state: Option<(Instant, Value)>,
     queue: Value,
+    /// owner + users as reported by the computer (None until its first state)
+    acl: Option<Acl>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Acl {
+    owner: Option<String>,
+    users: Vec<String>,
+}
+
+impl Acl {
+    fn from_state(v: &Value) -> Acl {
+        let owner = v.get("owner").and_then(Value::as_str).filter(|s| valid_player(s)).map(String::from);
+        let users = v
+            .get("users")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).filter(|s| valid_player(s)).take(100).map(String::from).collect())
+            .unwrap_or_default();
+        Acl { owner, users }
+    }
+    fn open(&self) -> bool {
+        self.owner.is_none() && self.users.is_empty()
+    }
+}
+
+/// What a session may do on a computer: "owner", "user", "open" (unclaimed computer, code
+/// came from it) or None.
+fn access(sess: &Session, cid: &str, c: &Client) -> Option<&'static str> {
+    match &c.acl {
+        Some(acl) if !acl.open() => {
+            let p = &sess.player;
+            if acl.owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(p)) {
+                Some("owner")
+            } else if acl.users.iter().any(|u| u.eq_ignore_ascii_case(p)) {
+                Some("user")
+            } else {
+                None
+            }
+        }
+        _ => (sess.cid == cid).then_some("open"),
+    }
 }
 
 struct Code {
@@ -77,6 +123,8 @@ pub struct Web {
     codes: Mutex<Vec<Code>>,
     limits: Mutex<HashMap<String, Vec<Instant>>>,
     next_id: AtomicU64,
+    /// one save at a time: concurrent saves shared the temp file and failed
+    save_lock: Mutex<()>,
     file: PathBuf,
     trust_proxy: bool,
 }
@@ -147,12 +195,14 @@ impl Web {
             codes: Mutex::new(Vec::new()),
             limits: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            save_lock: Mutex::new(()),
             file,
             trust_proxy,
         }
     }
 
     fn save(&self) {
+        let _guard = self.save_lock.lock().unwrap();
         let secrets = self.secrets.lock().unwrap().clone();
         let sessions: serde_json::Map<String, Value> = self
             .sessions
@@ -172,7 +222,7 @@ impl Web {
             std::fs::rename(&tmp, &self.file)
         });
         if let Err(e) = ok {
-            eprintln!("[web] cannot save {}: {e}", self.file.display());
+            fail!("web", "cannot save {}: {e}", self.file.display());
         }
     }
 
@@ -308,9 +358,9 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     s.web.clients.lock().unwrap().insert(
         cid.clone(),
-        Client { label: label.clone(), conn, tx, state: None, queue: json!([]) },
+        Client { label: label.clone(), conn, tx, state: None, queue: json!([]), acl: None },
     );
-    eprintln!("[web] player computer online: {label}");
+    info!("web", "computer \"{label}\" connected");
     loop {
         tokio::select! {
             out = rx.recv() => {
@@ -324,6 +374,16 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
                 match v.get("type").and_then(Value::as_str) {
                     Some("state") => {
                         if let Some(c) = s.web.clients.lock().unwrap().get_mut(&cid) {
+                            let acl = Acl::from_state(&v);
+                            if c.acl.as_ref().is_some_and(|old| *old != acl) {
+                                info!(
+                                    "web",
+                                    "\"{label}\" rights: owner {}, users: {}",
+                                    acl.owner.as_deref().unwrap_or("-"),
+                                    if acl.users.is_empty() { "-".to_string() } else { acl.users.join(", ") }
+                                );
+                            }
+                            c.acl = Some(acl);
                             c.state = Some((Instant::now(), v));
                         }
                     }
@@ -339,17 +399,17 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
                         let mut codes = s.web.codes.lock().unwrap();
                         let player = codes.iter().find(|c| c.cid == cid && c.req == req).map(|c| c.player.clone()).unwrap_or_default();
                         if v.get("ok").and_then(Value::as_bool) == Some(true) {
-                            eprintln!("[web] {label}: login code sent to {player}");
+                            good!("web", "login code for {player} sent by \"{label}\"");
                         } else {
                             codes.retain(|c| !(c.cid == cid && c.req == req));
-                            eprintln!("[web] {label}: login code for {player} not delivered: {why}");
+                            info!("web", "\"{label}\" sent no login code to {player}: {why}");
                         }
                     }
                     Some("revoke_all") => {
                         s.web.sessions.lock().unwrap().retain(|_, x| x.cid != cid);
                         s.web.codes.lock().unwrap().retain(|c| c.cid != cid);
                         s.web.save();
-                        eprintln!("[web] {label}: all web sessions signed out");
+                        warn!("web", "\"{label}\" signed out all web sessions that logged in through it");
                     }
                     _ => {}
                 }
@@ -360,7 +420,7 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
     if clients.get(&cid).is_some_and(|c| c.conn == conn) {
         clients.remove(&cid);
     }
-    eprintln!("[web] player computer offline: {label}");
+    info!("web", "computer \"{label}\" disconnected");
 }
 
 // --------------------------------------------------------------- login ------
@@ -390,6 +450,7 @@ pub async fn login(
     if targets.is_empty() {
         return err(StatusCode::SERVICE_UNAVAILABLE, "no player computer is online");
     }
+    info!("web", "login code requested for {player} ({} computer(s) online)", targets.len());
     let mut codes = s.web.codes.lock().unwrap();
     codes.retain(|c| c.expires > Instant::now() && c.player_lc != lc);
     for cid in targets {
@@ -452,6 +513,7 @@ pub async fn verify(
         }
     };
     let Some(c) = found else {
+        warn!("web", "wrong or expired login code for {lc} (from {ip})");
         return err(StatusCode::UNAUTHORIZED, "wrong or expired code");
     };
     let token: String = random_bytes(32).iter().map(|b| format!("{b:02x}")).collect();
@@ -461,7 +523,7 @@ pub async fn verify(
     );
     s.web.save();
     let label = s.web.clients.lock().unwrap().get(&c.cid).map(|x| x.label.clone()).unwrap_or_default();
-    eprintln!("[web] {} signed in for {label}", c.player);
+    good!("web", "{} signed in (code from \"{label}\")", c.player);
     let secure = h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https");
     let cookie = format!(
         "ccyt_s={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
@@ -489,13 +551,44 @@ pub async fn logout(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
 
 // ------------------------------------------------------------- session ------
 
-pub async fn state(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
+/// Online computers this session may control.
+pub async fn computers(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
     let Some(sess) = s.web.session(&h) else {
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
     let clients = s.web.clients.lock().unwrap();
-    let Some(c) = clients.get(&sess.cid) else {
-        return Json(json!({"player": sess.player, "online": false})).into_response();
+    let mut list: Vec<Value> = clients
+        .iter()
+        .filter_map(|(cid, c)| {
+            let role = access(&sess, cid, c)?;
+            let playing = c.state.as_ref().and_then(|(_, v)| v.get("playing")).and_then(Value::as_bool) == Some(true);
+            Some(json!({"cid": cid, "label": c.label, "role": role, "playing": playing}))
+        })
+        .collect();
+    list.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
+    Json(json!({"player": sess.player, "computers": list})).into_response()
+}
+
+/// The computer a request is about: ?cid= / "cid" if given, else the one the code came from.
+fn pick_cid(sess: &Session, wanted: Option<&str>) -> String {
+    wanted.filter(|c| valid_cid(c)).unwrap_or(&sess.cid).to_string()
+}
+
+pub async fn state(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    let cid = pick_cid(&sess, q.get("cid").map(String::as_str));
+    let clients = s.web.clients.lock().unwrap();
+    let Some(c) = clients.get(&cid) else {
+        return Json(json!({"player": sess.player, "cid": cid, "online": false})).into_response();
+    };
+    let Some(role) = access(&sess, &cid, c) else {
+        return err(StatusCode::FORBIDDEN, "you have no rights on this computer");
     };
     let mut st = c.state.as_ref().map(|(t, v)| {
         let mut v = v.clone();
@@ -510,7 +603,12 @@ pub async fn state(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if let Some(v) = st.as_mut() {
         v["queue"] = c.queue.clone();
     }
-    Json(json!({"player": sess.player, "label": c.label, "online": true, "state": st})).into_response()
+    let acl = c.acl.clone().unwrap_or_default();
+    Json(json!({
+        "player": sess.player, "cid": cid, "label": c.label, "online": true, "role": role,
+        "owner": acl.owner, "users": acl.users, "state": st,
+    }))
+    .into_response()
 }
 
 pub async fn search(
@@ -537,6 +635,17 @@ fn sanitize_cmd(v: &Value) -> Option<Value> {
     let id = || v.get("id").and_then(Value::as_str).filter(|x| ytdlp::valid_id(x)).map(String::from);
     Some(match cmd {
         "toggle" | "next" | "prev" | "clear" => json!({ "cmd": cmd }),
+        "perm" => {
+            let action = v.get("action")?.as_str()?;
+            match action {
+                "claim" => json!({ "cmd": cmd, "action": action }),
+                "add" | "remove" | "owner" => {
+                    let player = v.get("player")?.as_str().map(str::trim).filter(|p| valid_player(p))?;
+                    json!({ "cmd": cmd, "action": action, "player": player })
+                }
+                _ => return None,
+            }
+        }
         "seek" => json!({ "cmd": cmd, "pos": num("pos")?.max(0.0) }),
         "volume" => json!({ "cmd": cmd, "value": num("value")?.clamp(0.0, 3.0) }),
         "jump" | "remove" => json!({ "cmd": cmd, "index": num("index")? as u64, "id": id()? }),
@@ -591,12 +700,63 @@ pub async fn cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(body): Json<
     let Some(mut c) = sanitize_cmd(&body) else {
         return err(StatusCode::BAD_REQUEST, "invalid command");
     };
+    let cid = pick_cid(&sess, body.get("cid").and_then(Value::as_str));
+    let (role, label) = {
+        let clients = s.web.clients.lock().unwrap();
+        let Some(client) = clients.get(&cid) else {
+            return err(StatusCode::SERVICE_UNAVAILABLE, "the player computer is offline");
+        };
+        (access(&sess, &cid, client), client.label.clone())
+    };
+    let Some(role) = role else {
+        return err(StatusCode::FORBIDDEN, "you have no rights on this computer");
+    };
+    if c["cmd"] == "perm" {
+        let ok = match c["action"].as_str() {
+            Some("claim") => role == "open",
+            _ => role == "owner",
+        };
+        if !ok {
+            return err(StatusCode::FORBIDDEN, "only the owner of this computer can change rights");
+        }
+        good!(
+            "web",
+            "{} on \"{label}\": rights {} {}",
+            sess.player,
+            c["action"].as_str().unwrap_or(""),
+            c["player"].as_str().unwrap_or(&sess.player)
+        );
+    } else if !matches!(c["cmd"].as_str(), Some("volume" | "seek")) {
+        info!("web", "{} on \"{label}\": {}", sess.player, describe(&c));
+    }
     c["type"] = json!("cmd");
     c["by"] = json!(sess.player);
-    if s.web.send_to(&sess.cid, c) {
+    if s.web.send_to(&cid, c) {
         Json(json!({"ok": true})).into_response()
     } else {
         err(StatusCode::SERVICE_UNAVAILABLE, "the player computer is offline")
+    }
+}
+
+/// Short text for the log
+fn describe(c: &Value) -> String {
+    match c["cmd"].as_str().unwrap_or("") {
+        "add" => {
+            let n = c["tracks"].as_array().map_or(0, Vec::len);
+            let what = if n == 1 {
+                format!("\"{}\"", crate::log::short(c["tracks"][0]["title"].as_str().unwrap_or("?"), 60))
+            } else {
+                format!("{n} tracks")
+            };
+            match c["mode"].as_str() {
+                Some("now") => format!("play {what} now"),
+                Some("next") => format!("play {what} next"),
+                _ => format!("queue {what}"),
+            }
+        }
+        "set" => format!("{} = {}", c["key"].as_str().unwrap_or("?"), c["value"]),
+        "toggle" => "play/pause".into(),
+        other => other.to_string(),
     }
 }
 
@@ -624,5 +784,22 @@ mod tests {
         assert_eq!(a["tracks"].as_array().unwrap().len(), 1);
         assert_eq!(a["tracks"][0]["title"], "Kino");
         assert!(a["tracks"][0].get("x").is_none());
+        assert!(sanitize_cmd(&json!({"cmd": "perm", "action": "add", "player": "a b"})).is_none());
+        assert_eq!(sanitize_cmd(&json!({"cmd": "perm", "action": "add", "player": "Steve"})).unwrap()["player"], "Steve");
+    }
+
+    #[test]
+    fn rights() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut c = Client { label: "x".into(), conn: 1, tx, state: None, queue: json!([]), acl: None };
+        let sess = |p: &str, cid: &str| Session { cid: cid.into(), player: p.into(), expires: 0 };
+        // unknown / open computer: only sessions whose code came from it
+        assert_eq!(access(&sess("Steve", "pc1"), "pc1", &c), Some("open"));
+        assert_eq!(access(&sess("Steve", "pc2"), "pc1", &c), None);
+        c.acl = Some(Acl::from_state(&json!({"owner": "Steve", "users": ["Alex", "bad name"]})));
+        assert_eq!(c.acl.as_ref().unwrap().users, vec!["Alex"]);
+        assert_eq!(access(&sess("steve", "pc2"), "pc1", &c), Some("owner"));
+        assert_eq!(access(&sess("ALEX", "pc2"), "pc1", &c), Some("user"));
+        assert_eq!(access(&sess("Herobrine", "pc1"), "pc1", &c), None);
     }
 }

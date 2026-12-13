@@ -95,12 +95,12 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
         }
     }
     let Some(mut child) = child else {
-        eprintln!("[video {id}] error: {last_err}");
+        fail!("video", "{} cannot be shown: {last_err}", state.yt.title(&id));
         let _ = send_json(&mut ws, json!({"type": "error", "msg": last_err})).await;
         return;
     };
 
-    eprintln!("[video {id}] start at {:.1}s, {}x{} cells, {} fps", p.start, p.w, p.h, p.fps);
+    info!("video", "▶ {} from {} · {}x{} characters · {} fps", state.yt.title(&id), crate::log::dur(p.start), p.w, p.h, p.fps);
     let skips_json: Vec<[f64; 2]> = skips.iter().filter(|(_, b)| *b > p.start).map(|(a, b)| [*a, *b]).collect();
     let meta = json!({"type": "meta", "fps": p.fps, "w": p.w, "h": p.h, "start": p.start, "skips": skips_json});
     if !send_json(&mut ws, meta).await {
@@ -134,5 +134,4 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
     serve_pull(&mut ws, &mut rx).await;
     reader.abort();
     let _ = child.kill().await;
-    eprintln!("[video {id}] finished");
 }

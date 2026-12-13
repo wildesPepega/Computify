@@ -49,7 +49,7 @@ async fn install_newer(repo: &str) -> Result<Option<String>> {
     if latest <= current {
         return Ok(None);
     }
-    eprintln!("[update] installing ccyt-server {tag} (running {VERSION}) ...");
+    info!("update", "installing ccyt-server {tag} (running {VERSION}) ...");
     let base = format!("https://github.com/{repo}/releases/download/{tag}/{}", asset());
     let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).user_agent("ccyt-server").build()?;
     let sum = client.get(format!("{base}.sha256")).send().await?.error_for_status()?.text().await?;
@@ -74,12 +74,12 @@ async fn install_newer(repo: &str) -> Result<Option<String>> {
 /// Replaces the running process with the (new) binary.
 fn reexec() -> ! {
     let exe = exe_path().unwrap_or_else(|_| PathBuf::from("./ccyt-server"));
-    eprintln!("[update] restarting");
+    info!("update", "restarting with the new version");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
-        eprintln!("[update] restart failed: {err}");
+        fail!("update", "restart failed: {err}");
     }
     std::process::exit(0); // the panel restarts or the user starts it again
 }
@@ -89,8 +89,8 @@ pub async fn on_start(repo: &str) {
     let _ = exe_path();
     match install_newer(repo).await {
         Ok(Some(_)) => reexec(),
-        Ok(None) => eprintln!("[update] ccyt-server {VERSION} is up to date"),
-        Err(e) => eprintln!("[update] check failed: {e:#}"),
+        Ok(None) => good!("update", "ccyt-server {VERSION} is up to date"),
+        Err(e) => warn!("update", "update check failed: {e:#}"),
     }
 }
 
@@ -102,14 +102,14 @@ pub fn spawn_periodic(repo: String, active: Arc<AtomicUsize>) {
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
             match install_newer(&repo).await {
                 Ok(Some(tag)) => {
-                    eprintln!("[update] {tag} installed, restarting when idle");
+                    good!("update", "{tag} installed, restarting as soon as nothing is playing");
                     while active.load(Ordering::SeqCst) > 0 {
                         tokio::time::sleep(Duration::from_secs(15)).await;
                     }
                     reexec();
                 }
                 Ok(None) => {}
-                Err(e) => eprintln!("[update] check failed: {e:#}"),
+                Err(e) => warn!("update", "update check failed: {e:#}"),
             }
         }
     });

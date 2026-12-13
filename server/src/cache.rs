@@ -28,6 +28,12 @@ impl Kind {
             Kind::Video => "v",
         }
     }
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Audio => "audio",
+            Kind::Video => "video",
+        }
+    }
     fn max_bytes(self) -> u64 {
         match self {
             Kind::Audio => 300 << 20,
@@ -52,7 +58,7 @@ impl MediaCache {
             return None;
         }
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!("[cache] disabled, cannot create {}: {e}", dir.display());
+            warn!("cache", "disabled, cannot create {}: {e}", dir.display());
             return None;
         }
         // leftovers of interrupted downloads
@@ -75,16 +81,18 @@ impl MediaCache {
         self.dir.join(format!("{}_{id}.media", kind.prefix()))
     }
 
-    /// Cached file + duration. Marks the file as recently used.
-    pub fn get(&self, kind: Kind, id: &str) -> Option<(PathBuf, Option<f64>)> {
+    /// Cached file + duration + title. Marks the file as recently used.
+    pub fn get(&self, kind: Kind, id: &str) -> Option<(PathBuf, Option<f64>, Option<String>)> {
         let p = self.media_path(kind, id);
         let f = std::fs::File::options().append(true).open(&p).ok()?;
         let _ = f.set_modified(SystemTime::now());
-        let duration = std::fs::read_to_string(p.with_extension("json"))
+        let meta = std::fs::read_to_string(p.with_extension("json"))
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("duration").and_then(|d| d.as_f64()));
-        Some((p, duration))
+            .unwrap_or_default();
+        let duration = meta.get("duration").and_then(|d| d.as_f64());
+        let title = meta.get("title").and_then(|d| d.as_str()).map(String::from);
+        Some((p, duration, title))
     }
 
     /// Removes a broken cache entry.
@@ -115,10 +123,19 @@ impl MediaCache {
             me.inflight.lock().unwrap().remove(&(kind, id.clone()));
             match res {
                 Ok(size) => {
-                    eprintln!("[cache] stored {}_{id} ({:.1} MB)", kind.prefix(), size as f64 / 1048576.0);
-                    me.evict();
+                    let (used, removed) = me.evict();
+                    good!(
+                        "cache",
+                        "saved {} of {} ({:.1} MB) - cache {:.0} of {} MB used{}",
+                        kind.name(),
+                        si.title.as_deref().map_or(id.clone(), |t| format!("\"{}\"", crate::log::short(t, 60))),
+                        size as f64 / 1048576.0,
+                        used as f64 / 1048576.0,
+                        me.max_bytes >> 20,
+                        if removed > 0 { format!(", {removed} old file(s) removed") } else { String::new() }
+                    );
                 }
-                Err(e) => eprintln!("[cache] download of {}_{id} failed: {e:#}", kind.prefix()),
+                Err(e) => warn!("cache", "could not save {} of {id}: {e:#}", kind.name()),
             }
         });
     }
@@ -174,7 +191,7 @@ impl MediaCache {
         drop(file);
         match res {
             Ok(size) => {
-                let meta = serde_json::json!({ "duration": si.duration });
+                let meta = serde_json::json!({ "duration": si.duration, "title": si.title });
                 tokio::fs::write(dst.with_extension("json"), meta.to_string()).await?;
                 tokio::fs::rename(&part, &dst).await?;
                 Ok(size)
@@ -187,8 +204,9 @@ impl MediaCache {
     }
 
     /// Deletes least recently used files until the cache is below its limit.
-    fn evict(&self) {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
+    /// Returns (bytes used afterwards, files removed).
+    fn evict(&self) -> (u64, usize) {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return (0, 0) };
         let mut files: Vec<(SystemTime, u64, PathBuf)> = rd
             .flatten()
             .filter_map(|e| {
@@ -201,9 +219,7 @@ impl MediaCache {
             })
             .collect();
         let mut total: u64 = files.iter().map(|f| f.1).sum();
-        if total <= self.max_bytes {
-            return;
-        }
+        let mut removed = 0;
         files.sort_by_key(|f| f.0);
         for (_, size, p) in files {
             if total <= self.max_bytes {
@@ -212,7 +228,9 @@ impl MediaCache {
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(p.with_extension("json"));
             total -= size;
+            removed += 1;
         }
+        (total, removed)
     }
 
     pub fn dir(&self) -> &Path {

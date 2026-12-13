@@ -14,11 +14,14 @@
 //!   GET /                                  -> web dashboard (login via in-game chat code)
 //!   GET /ytplayer.lua                      -> CC client with the server URL pre-filled (no key)
 
+#[macro_use]
+mod log;
 mod audio;
 mod cache;
 mod ccimage;
 mod cctext;
 mod link;
+mod linkhop;
 mod self_update;
 mod sponsorblock;
 mod video;
@@ -61,6 +64,9 @@ pub struct Config {
     /// takes the client IP from X-Forwarded-For (only behind your own reverse proxy)
     pub web: bool,
     pub web_file: String,
+    /// CCYT_LINKHOP: converter for Spotify/Deezer/Tidal/... links ("0" = off), CCYT_LINKHOP_KEY
+    pub linkhop: Option<String>,
+    pub linkhop_key: Option<String>,
     pub trust_proxy: bool,
 }
 
@@ -93,7 +99,7 @@ fn is_pyinstaller_onefile(p: &std::path::Path) -> bool {
 fn usable_ytdlp_in_path() -> bool {
     match find_in_path("yt-dlp") {
         Some(p) if is_pyinstaller_onefile(&p) => {
-            eprintln!("[yt-dlp] ignoring single-file build {} (unpacks into /tmp), using bin/yt-dlp-dir", p.display());
+            warn!("yt-dlp", "ignoring the single-file build {} (it unpacks into /tmp), using bin/yt-dlp-dir", p.display());
             false
         }
         Some(_) => true,
@@ -133,6 +139,12 @@ impl Config {
             } && env("BUILD_FROM_SOURCE").as_deref() != Some("1"),
             web: env("CCYT_WEB").as_deref() != Some("0"),
             web_file: env("CCYT_WEB_FILE").unwrap_or_else(|| "web.json".into()),
+            linkhop: match env("CCYT_LINKHOP").as_deref() {
+                Some("0" | "off" | "false") => None,
+                Some(url) => Some(url.to_string()),
+                None => Some("https://linkhop.paul.wtf".into()),
+            },
+            linkhop_key: env("CCYT_LINKHOP_KEY"),
             trust_proxy: matches!(env("CCYT_TRUST_PROXY").as_deref(), Some("1" | "true" | "yes")),
             update_repo: env("CCYT_UPDATE_REPO").unwrap_or_else(|| "wildesPepega/cctyt".into()),
             ytdlp_args: env("CCYT_YTDLP_ARGS")
@@ -417,8 +429,8 @@ async fn main() {
         if cfg.ytdlp_autoupdate || !ytdlp_update::exe_path(&dir).exists() {
             match ytdlp_update::ensure(&dir).await {
                 Ok(Some(_)) => {}
-                Ok(None) => eprintln!("[yt-dlp] up to date"),
-                Err(e) => eprintln!("[yt-dlp] install/update failed: {e:#}"),
+                Ok(None) => good!("yt-dlp", "up to date"),
+                Err(e) => fail!("yt-dlp", "install/update failed: {e:#}"),
             }
         }
         if std::env::var("CCYT_YTDLP").map_or(true, |v| v.trim().is_empty()) {
@@ -471,6 +483,7 @@ async fn main() {
             .route("/api/web/verify", post(web::verify))
             .route("/api/web/logout", post(web::logout))
             .route("/api/web/state", get(web::state))
+            .route("/api/web/computers", get(web::computers))
             .route("/api/web/search", get(web::search))
             .route("/api/web/cmd", post(web::cmd))
     } else {
@@ -479,16 +492,17 @@ async fn main() {
     let app = app.with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await.expect("failed to bind");
-    println!(
-        "ccyt listening on {} (version {}, token: {}, yt-dlp: {}, ffmpeg: {}, resampler: {}, cache: {})",
-        cfg.bind,
-        self_update::VERSION,
-        if cfg.token.is_some() { "on" } else { "off" },
-        cfg.ytdlp,
-        cfg.ffmpeg,
-        if cfg.audio_filter.contains("soxr") { "soxr" } else { "swr" },
-        cache_info
-    );
+    let onoff = |b: bool| if b { "on" } else { "off" };
+    info!("server", "version     {}", self_update::VERSION);
+    info!("server", "API key     {}", if cfg.token.is_some() { "required (CCYT_TOKEN)" } else { "off (anyone can use the API)" });
+    info!("server", "yt-dlp      {}", cfg.ytdlp);
+    info!("server", "ffmpeg      {} (resampler: {})", cfg.ffmpeg, if cfg.audio_filter.contains("soxr") { "soxr" } else { "swr" });
+    info!("server", "cache       {cache_info}");
+    info!("server", "dashboard   {}", onoff(cfg.web));
+    info!("server", "auto-update {}", onoff(cfg.autoupdate));
+    info!("server", "music links {}", cfg.linkhop.as_deref().map_or("off".to_string(), |u| format!("via {u}")));
+    // Pterodactyl waits for this line ("done" string of the egg): keep the prefix
+    println!("ccyt listening on {} - ready. In Minecraft: wget http://<address>:<port>/ytplayer.lua", cfg.bind);
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await
         .expect("server");

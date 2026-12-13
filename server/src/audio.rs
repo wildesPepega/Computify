@@ -52,7 +52,7 @@ pub fn detect_filter(ffmpeg: &str) -> &'static str {
         Ok(o) if String::from_utf8_lossy(&o.stdout).contains("libsoxr") => DEFAULT_FILTER,
         Ok(_) => FALLBACK_FILTER,
         Err(e) => {
-            eprintln!("WARNING: cannot run ffmpeg ({ffmpeg}): {e}");
+            fail!("server", "cannot run ffmpeg ({ffmpeg}): {e}");
             DEFAULT_FILTER
         }
     }
@@ -69,7 +69,10 @@ pub struct Source {
 /// Cached file if available, else the URL from yt-dlp (and the file is cached in the background).
 pub async fn open_source(state: &Arc<AppState>, id: &str, kind: Kind, fresh: bool) -> Result<Source> {
     if let Some(cache) = &state.cache {
-        if let Some((p, duration)) = cache.get(kind, id) {
+        if let Some((p, duration, title)) = cache.get(kind, id) {
+            if let Some(t) = title {
+                state.yt.remember_title(id, &t);
+            }
             if !fresh {
                 return Ok(Source { input: p.to_string_lossy().into_owned(), headers: vec![], duration, cached: true });
             }
@@ -226,17 +229,20 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: StreamParams) {
         }
     }
     let Some(mut child) = child else {
-        eprintln!("[stream {id}] error: {last_err}");
+        fail!("audio", "{} cannot be played: {last_err}", state.yt.title(&id));
         let _ = send_json(&mut ws, json!({"type": "error", "msg": last_err})).await;
         return;
     };
 
-    eprintln!(
-        "[stream {id}] start at {:.1}s{}{}{}",
-        p.start,
-        if cached { ", cached" } else { "" },
-        if stereo { ", stereo" } else { "" },
-        if skips.is_empty() { String::new() } else { format!(", {} SponsorBlock segment(s)", skips.len()) }
+    let title = state.yt.title(&id);
+    let started = std::time::Instant::now();
+    info!(
+        "audio",
+        "▶ {title} from {}{}{}{}",
+        crate::log::dur(p.start),
+        if stereo { " · stereo" } else { " · mono" },
+        if cached { " · from cache" } else { "" },
+        if skips.is_empty() { String::new() } else { format!(" · skipping {} SponsorBlock part(s)", skips.len()) }
     );
     let skips_json: Vec<[f64; 2]> = skips.iter().filter(|(_, b)| *b > p.start).map(|(a, b)| [*a, *b]).collect();
     let meta = json!({"type": "meta", "rate": RATE, "chunk": p.chunk, "ch": p.ch, "start": p.start,
@@ -276,7 +282,7 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: StreamParams) {
     serve_pull(&mut ws, &mut rx).await;
     reader.abort();
     let _ = child.kill().await;
-    eprintln!("[stream {id}] finished");
+    info!("audio", "■ {title} stopped after {}", crate::log::dur(started.elapsed().as_secs_f64()));
 }
 
 #[cfg(test)]

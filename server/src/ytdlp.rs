@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 use crate::link::{self, YtLink};
+use crate::linkhop::{Converted, Linkhop};
 use crate::Config;
 
 #[derive(Serialize, Clone, Debug)]
@@ -39,10 +40,14 @@ pub struct StreamInfo {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub duration: Option<f64>,
+    pub title: Option<String>,
 }
 
 pub struct YtDlp {
     cfg: Config,
+    linkhop: Linkhop,
+    /// video id -> title, for readable log lines
+    titles: Mutex<HashMap<String, String>>,
     /// "a:<id>" / "v:<id>" -> (valid until, info)
     stream_cache: Mutex<HashMap<String, (Instant, StreamInfo)>>,
     /// one yt-dlp stream lookup per video at a time (audio + video + prefetch share it)
@@ -65,28 +70,29 @@ fn url_ttl(url: &str) -> Duration {
         .unwrap_or(Duration::from_secs(30 * 60))
 }
 
-fn stream_from(f: &Value, duration: Option<f64>) -> Option<StreamInfo> {
+fn stream_from(f: &Value, duration: Option<f64>, title: Option<String>) -> Option<StreamInfo> {
     let url = f.get("url")?.as_str()?.to_string();
     let headers = f
         .get("http_headers")
         .and_then(Value::as_object)
         .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
         .unwrap_or_default();
-    Some(StreamInfo { url, headers, duration })
+    Some(StreamInfo { url, headers, duration, title })
 }
 
 /// (audio, video) streams of a yt-dlp result for FORMAT.
 fn split_streams(v: &Value) -> Option<(StreamInfo, StreamInfo)> {
     let duration = v.get("duration").and_then(Value::as_f64);
+    let title = v.get("title").and_then(Value::as_str).map(crate::cctext::cc_text);
     let none = |f: &Value, k: &str| f.get(k).and_then(Value::as_str) == Some("none");
     if let Some(fs) = v.get("requested_formats").and_then(Value::as_array) {
-        let audio = fs.iter().find(|f| none(f, "vcodec")).and_then(|f| stream_from(f, duration));
-        let video = fs.iter().find(|f| none(f, "acodec")).and_then(|f| stream_from(f, duration));
+        let audio = fs.iter().find(|f| none(f, "vcodec")).and_then(|f| stream_from(f, duration, title.clone()));
+        let video = fs.iter().find(|f| none(f, "acodec")).and_then(|f| stream_from(f, duration, title.clone()));
         if let (Some(a), Some(v)) = (audio, video) {
             return Some((a, v));
         }
     }
-    let muxed = stream_from(v, duration)?;
+    let muxed = stream_from(v, duration, title)?;
     Some((muxed.clone(), muxed))
 }
 
@@ -117,10 +123,34 @@ fn track_from(v: &Value) -> Option<Track> {
 impl YtDlp {
     pub fn new(cfg: Config) -> Self {
         Self {
+            linkhop: Linkhop::new(cfg.linkhop.clone(), cfg.linkhop_key.clone()),
+            titles: Mutex::new(HashMap::new()),
             cfg,
             stream_cache: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             resolve_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Title of a video for log lines ("dQw4w9WgXcQ" if unknown).
+    pub fn title(&self, id: &str) -> String {
+        match self.titles.lock().unwrap().get(id) {
+            Some(t) => format!("\"{}\"", crate::log::short(t, 60)),
+            None => id.to_string(),
+        }
+    }
+
+    pub fn remember_title(&self, id: &str, title: &str) {
+        let mut t = self.titles.lock().unwrap();
+        if t.len() > 5000 {
+            t.clear();
+        }
+        t.insert(id.to_string(), title.to_string());
+    }
+
+    fn remember(&self, tracks: &[Track]) {
+        for t in tracks {
+            self.remember_title(&t.id, &t.title);
         }
     }
 
@@ -177,7 +207,9 @@ impl YtDlp {
         let url = format!("https://www.youtube.com/watch?v={id}&list=RD{id}");
         let end = (limit.clamp(1, 50) + 1).to_string();
         let v = self.run_json(&["--flat-playlist", "--playlist-end", &end, "--", &url]).await?;
-        Ok(entries(&v).into_iter().filter(|t| t.id != id).take(limit).collect())
+        let res: Vec<Track> = entries(&v).into_iter().filter(|t| t.id != id).take(limit).collect();
+        self.remember(&res);
+        Ok(res)
     }
 
     /// Resolve a YouTube link (video, playlist, timestamp, ...) or a bare video id,
@@ -192,6 +224,7 @@ impl YtDlp {
             }
         }
         let r = self.resolve_uncached(q, limit).await?;
+        self.remember(&r.results);
         let mut c = self.resolve_cache.lock().unwrap();
         c.retain(|_, (t, _)| t.elapsed() < ttl);
         if c.len() < 500 {
@@ -232,8 +265,29 @@ impl YtDlp {
                 return Ok(Resolved { kind: "link", results: vec![t], start_index: None });
             }
         }
+        if self.linkhop.enabled() && crate::linkhop::is_music_link(q) {
+            let (conv, desc) = match self.linkhop.convert(q).await {
+                Ok(x) => x,
+                Err(e) => {
+                    warn!("link", "{}: {e:#}", crate::log::short(q, 80));
+                    return Err(e);
+                }
+            };
+            let tracks = match conv {
+                Converted::Tracks(t) => t,
+                Converted::YouTube(url) => {
+                    let v = self.run_json(&["--flat-playlist", "--playlist-end", "500", "--", &url]).await?;
+                    entries(&v)
+                }
+            };
+            if tracks.is_empty() {
+                bail!("no playable tracks found");
+            }
+            good!("link", "{desc} -> {} YouTube track(s)", tracks.len());
+            return Ok(Resolved { kind: "link", results: tracks, start_index: None });
+        }
         if q.contains("://") {
-            bail!("unsupported link (only YouTube videos and playlists)");
+            bail!("unsupported link (YouTube, Spotify, Deezer, Tidal, Apple Music, SoundCloud, Bandcamp)");
         }
         if valid_id(q) && q.bytes().any(|b| b.is_ascii_digit() || b == b'-' || b == b'_') {
             let t = self.video(q).await?;
@@ -269,6 +323,9 @@ impl YtDlp {
         let res = self.run_json(&["-f", FORMAT, "--no-playlist", "--", &url]).await;
         self.inflight.lock().unwrap().remove(id);
         let (a, v) = split_streams(&res?).ok_or_else(|| anyhow!("no playable stream found"))?;
+        if let Some(t) = &a.title {
+            self.remember_title(id, t);
+        }
         let mut cache = self.stream_cache.lock().unwrap();
         let now = Instant::now();
         cache.retain(|_, (until, _)| now < *until);

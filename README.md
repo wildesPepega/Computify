@@ -39,18 +39,27 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Autoplay** (on by default, `Auto` button): when the last track of the queue starts, related tracks from YouTube's mix are appended.
 
+**Spotify and other services.** Paste a Spotify, Deezer, Tidal, Apple Music, SoundCloud or Bandcamp link (track, album or playlist, also `spotify:track:…`) into the search, in-game or in the dashboard. The server converts it with [linkhop](https://linkhop.paul.wtf/api/v1/docs) to the matching YouTube Music tracks: a track becomes one track, an album all its tracks, a playlist up to 100 tracks. Only the link is sent to linkhop. `CCYT_LINKHOP` sets another linkhop instance (`0` = off), `CCYT_LINKHOP_KEY` an API key.
+
 ## Web dashboard
 
-Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser: now playing, progress/seek, volume, all toggles, search, links/playlists and the queue, for the player computer you signed in to.
+Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser: now playing, progress/seek, volume, all toggles, search, links/playlists and the queue. With several player computers, pick one at the top right; the list shows every online computer you may control.
 
 **Sign-in without passwords** (needs [Advanced Peripherals](https://www.curseforge.com/minecraft/mc-mods/advanced-peripherals)):
 
 1. Enter your Minecraft name and press *Send code*.
-2. Every online player computer gets its own one-time code from the server. A computer only passes it on if the name is allowed (`ytplayer.webusers`, empty = everyone) and its **Player Detector** sees you within `ytplayer.webrange` blocks (default 16).
-3. The **Chat Box** sends the code privately to you (`sendMessageToPlayer`), nobody else sees it. Without a Chat Box the code is shown on the computer's screens for a minute (anyone looking at the screen can read it).
-4. Enter the code. You stay signed in for 30 days, bound to that computer.
+2. Every online player computer gets its own one-time code from the server. A computer only passes it on if you have rights on it (or it is unclaimed) and its **Player Detector** sees you within `ytplayer.webrange` blocks (default 16).
+3. The **Chat Box** sends the code privately to you, nobody else sees it (Advanced Peripherals 0.7 and 0.8 are supported). Without a Chat Box the code is shown on the computer's screens for a minute (anyone looking at the screen can read it).
+4. Enter the code. You stay signed in for 30 days.
 
-Security: codes are random (40 bit), valid for 5 minutes and one use, with 5 attempts. Login requests and code attempts are rate-limited per IP and per name. The server stores only SHA-256 hashes of codes and session tokens (`web.json`, mode 600). The cookie is `HttpOnly` and `SameSite=Strict`, and every state-changing request needs a custom header (CSRF). The page has a strict Content-Security-Policy. The dashboard only forwards a fixed set of commands with checked values, never code. *Web: sign out all* in the options menu ends every session of that computer. The page always gives the same answer whether or not you are near a computer, so it does not reveal where players are.
+**Rights.** Each player computer can have an **owner** and **users**:
+
+- Unclaimed computer (no owner, no users): everyone can use it in-game. In the dashboard only players whose code came from this computer can control it, and they can **claim** it (become its owner).
+- The owner adds and removes users in the dashboard (*Rights* card) and can hand over ownership. On the computer: `ytplayer owner <name>`, `ytplayer allow <name>`, `ytplayer deny <name>`, `ytplayer rights`.
+- A signed-in player controls every computer that lists them, from anywhere. Removing a user takes effect immediately.
+- **In-game lock:** with an owner or users set, monitors and keyboard only react while one of them is within `ytplayer.lockrange` blocks (default 8) of the computer's Player Detector; anyone else sees *Locked*. Ctrl+T is blocked the same way. Monitors do not report who touched them, so a stranger standing next to a user can still press buttons. Without a Player Detector the controls stay locked, but Ctrl+T works so the owner can never be locked out. `set ytplayer.lock false` turns the lock off. Protect the computer itself too (claims or a protection mod): whoever can break it or boot it from a disk can change its settings.
+
+Security: codes are random (40 bit), valid for 5 minutes and one use, with 5 attempts. Login requests and code attempts are rate-limited per IP and per name. The server stores only SHA-256 hashes of codes and session tokens (`web.json`, mode 600). The cookie is `HttpOnly` and `SameSite=Strict`, and every state-changing request needs a custom header (CSRF). The page has a strict Content-Security-Policy. The dashboard only forwards a fixed set of commands with checked values, never code. *Web: sign out all* in the options menu ends every session that signed in with a code from that computer. The page always gives the same answer whether or not you are near a computer, so it does not reveal where players are.
 
 **Use HTTPS** when the dashboard is reachable from the internet: over plain HTTP (the Pterodactyl default) the session cookie can be read on the network. Put a reverse proxy with TLS in front (it should send `X-Forwarded-Proto: https`, then the cookie gets `Secure`). Set `CCYT_TRUST_PROXY=1` only behind your own proxy, so rate limits use the real client IP. `CCYT_WEB=0` turns the dashboard off. The dashboard does not need `CCYT_TOKEN`; the player computers do.
 
@@ -61,7 +70,7 @@ Security: codes are random (40 bit), valid for 5 minutes and one use, with 5 att
 1. In the panel, go to *Admin → Nests → Import Egg* and import `pterodactyl/egg-ccyt-server.json`.
 2. Create a server with the egg.
 3. The install script downloads the prebuilt static binary from the [latest release](https://github.com/wildesPepega/cctyt/releases/latest) (x86_64 or aarch64), plus `yt-dlp` and a static `ffmpeg` into `bin/`. No compiler is needed.
-4. Start the server. The console shows `ccyt listening on 0.0.0.0:<port>`.
+4. Start the server. The console shows the settings and then `ccyt listening on 0.0.0.0:<port>`. Each line after that has the time, an area (`audio`, `video`, `cache`, `link`, `web`, `update`, `yt-dlp`) and a readable message with song titles, e.g. `14:03:22  audio    ▶ "Never Gonna Give You Up" from 0:00 · stereo · from cache`. Errors are red, warnings yellow; `NO_COLOR=1` or `CCYT_COLOR=0` turns colours off.
 
 Variables:
 
@@ -75,6 +84,7 @@ Variables:
 | `CCYT_YTDLP_ARGS` | Extra yt-dlp arguments. |
 | `CCYT_AUDIO_FILTER` | Custom ffmpeg filter chain, for experts only. |
 | `CCYT_VERSION` | Release to install: `latest` or a tag such as `v1.0.0`. |
+| `CCYT_LINKHOP` | linkhop instance for Spotify/Deezer/Tidal/Apple Music/SoundCloud links (default `https://linkhop.paul.wtf`, `0` = off). `CCYT_LINKHOP_KEY`: optional API key. |
 | `BUILD_FROM_SOURCE` | `1` compiles with cargo instead of downloading the binary. Needs about 1.5 GB of RAM. |
 
 ### Manual
@@ -97,7 +107,7 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/related?id=..&limit=10` | Related tracks (YouTube mix) for autoplay. |
 | `GET /api/prefetch?id=..&video=0&sb=..` | Resolves and caches a track in the background; the client calls it for the next track. |
 | `GET /api/search?q=..&limit=10` | `{"results":[{id,title,author,duration}]}` |
-| `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly. |
+| `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly; Spotify/Deezer/Tidal/Apple Music/SoundCloud/Bandcamp links are converted via linkhop. |
 | `GET /api/thumb?id=..&w=..&h=..&fixed=f:111111,0:f0f0f0&fit=contain\|cover&dither=0.85` | Cover for `w`×`h` text cells: `{palette:[16], rows:[[text,fg,bg]]}`. `text` is base32-encoded, character = `128 + tonumber(c, 32)`. |
 | `WS /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..` | Pull protocol: the server first sends `{"type":"meta",...,"skips":[[a,b]]}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128): `ch=1` mono, `ch=2` left then right, `ch=3` left, right, mono (each `chunk` bytes). `sb` lists SponsorBlock categories; those segments are cut out and listed in `skips`. At the end the server sends `{"type":"eof"}`. |
 | `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `k / fps` seconds of video after `start`, with the same `skips` cut out as in the audio. |
@@ -142,7 +152,7 @@ The UI adapts automatically:
 | 2 monitors | The largest shows *Now Playing* with a big cover, the second shows queue, search and controls. |
 | 3+ monitors | All others show the cover in full screen with title and progress. |
 
-The **Queue** button in the header shows or hides the queue on that screen. With the queue hidden you get a fullscreen player like Spotify's: the cover centred, below it title, artist, progress bar and controls. The choice is saved per screen.
+The **Queue** button in the header shows or hides the queue on that screen. With the queue hidden you get a fullscreen player like Spotify's: the cover centred, below it title, artist, progress bar and controls. On big screens (from 40×24 characters) the layout follows Spotify's *Now Playing*: title and artist on the left, the progress bar over the full width with the times below, big pixel-icon buttons (shuffle, previous, a round play/pause button in the middle, next, repeat) and a bottom row with the options and a volume slider. On very big screens the buttons are twice as large. The choice is saved per screen.
 
 For each screen the client picks the layout with the largest cover area based on the aspect ratio: on wide screens the cover goes left, on tall screens it goes on top. Screens too flat for a list show *Now Playing* only. Very small screens (below 26×7 characters) show a mini view. The monitor text scale is chosen automatically: 0.5 for cover screens so the image is as sharp as possible. You can attach, remove or enlarge monitors while the player is running.
 
@@ -162,8 +172,9 @@ set ytplayer.autoplay false                        -- stop when the queue ends i
 set ytplayer.autoupdate false                      -- don't update the client from the server on start
 set ytplayer.speakers speaker_0=left,speaker_1=right  -- stereo roles (normally via "ytplayer setup")
 set ytplayer.web false                             -- no web dashboard connection
-set ytplayer.webusers Steve,Alex                   -- only these names may sign in on the web
 set ytplayer.webrange 8                            -- Player Detector range for web sign-in
+set ytplayer.lock false                            -- with owner/users: don't lock monitors/keyboard
+set ytplayer.lockrange 5                           -- Player Detector range for the lock (default 8)
 ```
 
 Most of these can also be changed in-game in the options menu (`...` button).
@@ -171,7 +182,7 @@ Most of these can also be changed in-game in the options menu (`...` button).
 ### Controls
 
 - **Touch and mouse:** tap a track to play it, `x` removes it. Tap a search result (or its `+`) to add it to the queue, `►` plays it right away. Tap the progress bar to seek.
-- **Links:** paste or type any YouTube link and press `Enter` (or OK on the on-screen keyboard). Supported: `youtu.be/…`, `youtube.com/watch?v=…`, `/shorts/…`, `/live/…`, `/embed/…`, `m.` and `music.youtube.com`, links without `https://`, bare video IDs and playlists (`list=…`). Timestamps (`t=90`, `t=1m30s`, `start=…`, `#t=…`) start the track at that position. A playlist link with a video (`watch?v=…&list=…`) starts at that video.
+- **Links:** paste or type any YouTube link, or a Spotify/Deezer/Tidal/Apple Music/SoundCloud/Bandcamp link, and press `Enter` (or OK on the on-screen keyboard). Supported: `youtu.be/…`, `youtube.com/watch?v=…`, `/shorts/…`, `/live/…`, `/embed/…`, `m.` and `music.youtube.com`, links without `https://`, bare video IDs and playlists (`list=…`). Timestamps (`t=90`, `t=1m30s`, `start=…`, `#t=…`) start the track at that position. A playlist link with a video (`watch?v=…&list=…`) starts at that video.
 - **Keyboard on the computer:** type to search, `Enter` searches or loads a link, `Tab` switches the view, `←`/`→` seeks ±10 s, `↑`/`↓` scrolls, Space (with an empty search) pauses.
 - **Buttons:** previous, play/pause, next, volume −/+ (0–300 %), `Rpt` (off / all / one), `Shuf` (shuffle), `3D` (spatial sound on/off, also by tapping the volume in the header), `Auto` (autoplay), `Vid` (video on/off), `...` (options menu: every setting, also on small screens). The header shows the measured video frame rate in the middle; tap it to switch between 5/10/15/20 fps.
 
