@@ -75,12 +75,56 @@
     <p id="r-open" class="muted" hidden>This computer is unclaimed: everyone near it can control it.
       <button type="button" id="claim">Claim it</button></p>
     <p id="r-info" class="muted"></p>
-    <ul id="r-users" class="chips"></ul>
-    <form id="f-user" class="row" hidden>
-      <input id="newuser" placeholder="Minecraft name" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" required>
-      <button type="submit">Allow</button>
+    <div class="scroll"><table id="r-table" class="perm"><thead><tr><th></th>
+      <th title="Play, pause, skip, seek, repeat, shuffle">Play</th>
+      <th title="Add, remove and clear tracks">Queue</th>
+      <th title="Change the volume">Volume</th>
+      <th title="Autoplay, video, SponsorBlock, crossfade, quiet hours">Settings</th>
+      <th title="Use the monitors and keyboard in-game (lock) and get web login codes there">In-game</th>
+      <th title="Change these rights">Rights</th><th></th></tr></thead><tbody></tbody></table></div>
+    <form id="f-rule" class="row" hidden>
+      <select id="rule-who"></select>
+      <input id="rule-player" placeholder="Minecraft name" maxlength="16" pattern="[A-Za-z0-9_]{3,16}">
+      <select id="rule-preset">
+        <option value="listener">Listener (play, volume)</option>
+        <option value="dj" selected>DJ (+ queue, in-game)</option>
+        <option value="trusted">Trusted (+ settings)</option>
+        <option value="admin">Admin (+ rights)</option>
+      </select>
+      <button type="submit">Add</button>
     </form>
-    <p class="muted small">Players with rights can use this player in the dashboard and, while they are near its Player Detector, on its monitors.</p>
+    <p class="muted small">Like Discord: rules for everyone, then for groups, then for single players.
+      Click a cell: <b class="ok">&#10003;</b> allow, <b class="no">&#10005;</b> deny, &middot; inherit. The owner may do everything.</p>
+  </section>
+
+  <section class="card" id="groups" hidden>
+    <h2>Groups</h2>
+    <ul id="g-list" class="groups"></ul>
+    <form id="f-group" class="row">
+      <input id="g-name" placeholder="New group, e.g. DJs" maxlength="24" required>
+      <select id="g-color"></select>
+      <button type="submit">Create</button>
+    </form>
+    <p class="muted small">Groups work on every computer whose rights list them. Only a group's creator (and server admins) can change it.</p>
+  </section>
+
+  <section class="card" id="opts" hidden>
+    <h2>Playback &amp; quiet hours</h2>
+    <div class="grid2">
+      <label>Multiroom <select id="o-follow"></select></label>
+      <label>Crossfade <select id="o-crossfade">
+        <option value="0">off</option><option value="2">2 s</option><option value="4">4 s</option>
+        <option value="6">6 s</option><option value="8">8 s</option><option value="12">12 s</option></select></label>
+      <label>Pause when nobody is near <select id="o-idlestop">
+        <option value="0">never</option><option value="5">after 5 min</option><option value="10">after 10 min</option>
+        <option value="15">after 15 min</option><option value="30">after 30 min</option><option value="60">after 60 min</option></select></label>
+      <label>Quiet hours <span class="row tight"><input id="o-qfrom" type="time"> to <input id="o-qto" type="time"></span></label>
+      <label>During quiet hours <select id="o-quietmode">
+        <option value="pause">pause the music</option><option value="limit">limit the volume</option></select></label>
+      <label id="o-qvol-l">Volume limit <input id="o-quietvol" type="range" min="0" max="100" step="5"> <span id="o-qvolv"></span></label>
+    </div>
+    <p class="muted small" id="o-followers"></p>
+    <p class="muted small"><span id="o-qnow"></span>Quiet hours use the clock of the Minecraft server. Leave both times empty to switch them off. "Pause when nobody is near" needs a Player Detector.</p>
   </section>
 
   <section class="card">

@@ -33,6 +33,9 @@ pub struct Resolved {
     /// for playlist links with &v=..: index (0-based) of the track to start with
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_index: Option<usize>,
+    /// long music-service lists: the first tracks come at once, the rest with ?more=<token>
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -140,6 +143,14 @@ impl YtDlp {
         }
     }
 
+    /// The rest of a long music-service list (see Resolved::more).
+    pub async fn resolve_more(&self, token: &str) -> Result<Resolved> {
+        let (tracks, desc) = self.linkhop.more(token).await?;
+        self.remember(&tracks);
+        good!("link", "{desc}: {} more YouTube track(s)", tracks.len());
+        Ok(Resolved { kind: "link", results: tracks, start_index: None, more: None })
+    }
+
     pub fn remember_title(&self, id: &str, title: &str) {
         let mut t = self.titles.lock().unwrap();
         if t.len() > 5000 {
@@ -225,6 +236,9 @@ impl YtDlp {
         }
         let r = self.resolve_uncached(q, limit).await?;
         self.remember(&r.results);
+        if r.more.is_some() {
+            return Ok(r);
+        }
         let mut c = self.resolve_cache.lock().unwrap();
         c.retain(|_, (t, _)| t.elapsed() < ttl);
         if c.len() < 500 {
@@ -252,7 +266,7 @@ impl YtDlp {
                         if let (Some(i), Some(s)) = (start_index, link.start) {
                             tracks[i].start = Some(s);
                         }
-                        return Ok(Resolved { kind: "link", results: tracks, start_index });
+                        return Ok(Resolved { kind: "link", results: tracks, start_index, more: None });
                     }
                     Err(e) if link.video.is_none() => return Err(e),
                     Ok(_) if link.video.is_none() => bail!("playlist is empty or private"),
@@ -262,7 +276,7 @@ impl YtDlp {
             if let Some(v) = &link.video {
                 let mut t = self.video(v).await?;
                 t.start = link.start.filter(|s| t.duration.is_none_or(|d| *s < d - 1.0));
-                return Ok(Resolved { kind: "link", results: vec![t], start_index: None });
+                return Ok(Resolved { kind: "link", results: vec![t], start_index: None, more: None });
             }
         }
         if self.linkhop.enabled() && crate::linkhop::is_music_link(q) {
@@ -273,8 +287,13 @@ impl YtDlp {
                     return Err(e);
                 }
             };
+            let mut more = None;
             let tracks = match conv {
                 Converted::Tracks(t) => t,
+                Converted::Partial(t, token) => {
+                    more = Some(token);
+                    t
+                }
                 Converted::YouTube(url) => {
                     let v = self.run_json(&["--flat-playlist", "--playlist-end", "500", "--", &url]).await?;
                     entries(&v)
@@ -283,17 +302,17 @@ impl YtDlp {
             if tracks.is_empty() {
                 bail!("no playable tracks found");
             }
-            good!("link", "{desc} -> {} YouTube track(s)", tracks.len());
-            return Ok(Resolved { kind: "link", results: tracks, start_index: None });
+            good!("link", "{desc} -> {} YouTube track(s){}", tracks.len(), if more.is_some() { ", more follow" } else { "" });
+            return Ok(Resolved { kind: "link", results: tracks, start_index: None, more });
         }
         if q.contains("://") {
             bail!("unsupported link (YouTube, Spotify, Deezer, Tidal, Apple Music, SoundCloud, Bandcamp)");
         }
         if valid_id(q) && q.bytes().any(|b| b.is_ascii_digit() || b == b'-' || b == b'_') {
             let t = self.video(q).await?;
-            return Ok(Resolved { kind: "link", results: vec![t], start_index: None });
+            return Ok(Resolved { kind: "link", results: vec![t], start_index: None, more: None });
         }
-        Ok(Resolved { kind: "search", results: self.search(q, limit).await?, start_index: None })
+        Ok(Resolved { kind: "search", results: self.search(q, limit).await?, start_index: None, more: None })
     }
 
     fn cached(&self, key: &str) -> Option<StreamInfo> {

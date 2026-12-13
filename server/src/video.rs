@@ -17,7 +17,7 @@ use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
-use crate::audio::{early_fail, input_args, open_source, send_json, serve_pull, Source};
+use crate::audio::{early_fail, input_args, open_source, send_json, serve_pull, Out, Source};
 use crate::cache::Kind;
 use crate::self_update::ActiveGuard;
 use tokio::sync::mpsc;
@@ -109,7 +109,7 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
 
     // Reader task: reads raw frames, renders them on the blocking pool, buffers a few ahead.
     let mut stdout = child.stdout.take().expect("stdout piped");
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(4);
+    let (tx, mut rx) = mpsc::channel::<Out>(4);
     let mut renderer = VideoRenderer::new(p.w, p.h, p.fixed, p.dither);
     let reader = tokio::spawn(async move {
         let size = renderer.frame_bytes();
@@ -125,13 +125,13 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
             .await;
             let Ok((r, frame)) = res else { return };
             renderer = r;
-            if tx.send(frame).await.is_err() {
+            if tx.send(Out::Block(frame)).await.is_err() {
                 return;
             }
         }
     });
 
-    serve_pull(&mut ws, &mut rx).await;
+    serve_pull(&mut ws, &mut rx, None).await;
     reader.abort();
     let _ = child.kill().await;
 }

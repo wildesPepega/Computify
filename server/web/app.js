@@ -48,7 +48,7 @@ function trackRow(t, buttons, cur) {
 }
 
 const cmd = (c) => call("POST", "/api/web/cmd", Object.assign({ cid: pc || undefined }, c))
-  .then(poll).catch((e) => msg($("search-msg"), e.message, true));
+  .then(poll).catch((e) => (c.cmd === "perm" ? alert(e.message) : msg($("search-msg"), e.message, true)));
 
 // ------------------------------------------------------------------ login --
 let loginName = "";
@@ -111,9 +111,17 @@ $("f-search").onsubmit = async (ev) => {
     const list = $("results");
     list.replaceChildren();
     if (r.kind === "link") {
-      await cmd({ cmd: "add", mode: "queue", tracks: r.results });
-      msg($("search-msg"), `${r.results.length} track(s) added to the queue`);
+      if (r.results.length) await cmd({ cmd: "add", mode: "queue", tracks: r.results });
       $("q").value = "";
+      let total = r.results.length;
+      if (r.more) {
+        // long Spotify/Deezer lists: the rest is converted while the first tracks play
+        msg($("search-msg"), `${total} track(s) added, loading the rest...`);
+        const rest = await call("GET", `/api/web/search?more=${encodeURIComponent(r.more)}`);
+        if (rest.results.length) await cmd({ cmd: "add", mode: "queue", tracks: rest.results });
+        total += rest.results.length;
+      }
+      msg($("search-msg"), `${total} track(s) added to the queue`);
       return;
     }
     msg($("search-msg"), `${r.results.length} results`);
@@ -126,6 +134,55 @@ $("f-search").onsubmit = async (ev) => {
     }
   } catch (e) { msg($("search-msg"), e.message, true); }
 };
+
+// ------------------------------------------------------ playback options --
+let computers = [];
+$("o-follow").onchange = () => cmd({ cmd: "follow", leader: $("o-follow").value });
+const setOpt = (key, value) => cmd({ cmd: "set", key, value });
+$("o-crossfade").onchange = () => setOpt("crossfade", Number($("o-crossfade").value));
+$("o-idlestop").onchange = () => setOpt("idlestop", Number($("o-idlestop").value));
+$("o-quietmode").onchange = () => setOpt("quietmode", $("o-quietmode").value);
+$("o-quietvol").oninput = () => { $("o-qvolv").textContent = `${$("o-quietvol").value}%`; };
+$("o-quietvol").onchange = () => setOpt("quietvol", $("o-quietvol").value / 100);
+const setQuiet = () => {
+  const a = $("o-qfrom").value, b = $("o-qto").value;
+  if (!a && !b) return setOpt("quiet", "");
+  if (a && b && a !== b) setOpt("quiet", `${a}-${b}`);
+};
+$("o-qfrom").onchange = setQuiet;
+$("o-qto").onchange = setQuiet;
+
+function selectValue(sel, v) {
+  // keeps values set in-game that are not in the list
+  if (![...sel.options].some((o) => o.value === String(v))) sel.append(el("option", { value: String(v), textContent: String(v) }));
+  sel.value = String(v);
+}
+function renderOptions(s) {
+  $("opts").hidden = s.crossfade === undefined;
+  if (s.crossfade === undefined) return;
+  const focus = document.activeElement;
+  // multiroom: play along with another computer (same track, same position)
+  const f = info && info.follow;
+  const others = computers.filter((c) => c.cid !== pc);
+  const opts = [el("option", { value: "", textContent: "plays alone" }),
+    ...others.map((c) => el("option", { value: c.cid, textContent: `plays along with ${c.label}` }))];
+  if (f && !others.some((c) => c.cid === f.cid)) opts.push(el("option", { value: f.cid, textContent: `plays along with ${f.label || "an offline computer"}` }));
+  const fsig = opts.map((o) => o.value + o.textContent).join("|");
+  if (focus !== $("o-follow") && $("o-follow").dataset.sig !== fsig) { $("o-follow").replaceChildren(...opts); $("o-follow").dataset.sig = fsig; }
+  if (focus !== $("o-follow")) $("o-follow").value = f ? f.cid : "";
+  const fl = (info && info.followers) || [];
+  $("o-followers").textContent = fl.length ? `Playing along with this computer: ${fl.map((x) => x.label || "?").join(", ")}. Their controls act on this one.` :
+    f ? "Controls on this computer act on the one it plays along with. Volume stays separate." : "";
+  if (focus !== $("o-crossfade")) selectValue($("o-crossfade"), s.crossfade);
+  if (focus !== $("o-idlestop")) selectValue($("o-idlestop"), s.idlestop || 0);
+  if (focus !== $("o-quietmode")) $("o-quietmode").value = s.quietmode === "limit" ? "limit" : "pause";
+  if (focus !== $("o-quietvol")) { $("o-quietvol").value = Math.round((s.quietvol ?? 0.3) * 100); $("o-qvolv").textContent = `${$("o-quietvol").value}%`; }
+  $("o-qvol-l").hidden = s.quietmode !== "limit";
+  const [a, b] = (s.quiet || "").split("-");
+  const pad = (t) => (t ? t.trim().replace(/^(\d):/, "0$1:") : "");
+  if (focus !== $("o-qfrom") && focus !== $("o-qto")) { $("o-qfrom").value = pad(a); $("o-qto").value = pad(b); }
+  $("o-qnow").textContent = s.quietnow ? "Quiet hours are active now. " : "";
+}
 
 let queueSig = "";
 function render() {
@@ -148,6 +205,7 @@ function render() {
   $("t-loop").textContent = `Repeat: ${s.loop || "off"}`;
   $("t-loop").classList.toggle("on", s.loop && s.loop !== "off");
   for (const k of ["shuffle", "autoplay", "sponsorblock", "video", "spatial"]) $(`t-${k}`).classList.toggle("on", !!s[k]);
+  renderOptions(s);
 
   const sig = `${s.idx}|${q.map((t) => t.id).join(",")}`;
   if (sig !== queueSig) {
@@ -170,6 +228,7 @@ let pcSig = "";
 async function loadComputers() {
   const r = await call("GET", "/api/web/computers");
   const list = r.computers || [];
+  computers = list;
   $("who").textContent = r.player;
   if (!list.some((c) => c.cid === pc)) pc = list.length ? list[0].cid : "";
   localStorage.setItem("ccyt_pc", pc);
@@ -191,45 +250,167 @@ $("pc").onchange = () => {
   poll();
 };
 
+const FLAGS = ["play", "queue", "volume", "settings", "ingame", "manage"];
+const PRESETS = {
+  listener: ["play", "volume"], dj: ["play", "queue", "volume", "ingame"],
+  trusted: ["play", "queue", "volume", "settings", "ingame"], admin: FLAGS,
+};
+const CC_COLORS = {
+  white: "#f0f0f0", orange: "#f2b233", magenta: "#e57fd8", lightBlue: "#99b2f2", yellow: "#dede6c", lime: "#7fcc19",
+  pink: "#f2b2cc", gray: "#7f7f7f", lightGray: "#b5b5b5", cyan: "#4c99b2", purple: "#b266e5", blue: "#3366cc",
+  brown: "#7f664c", green: "#57a64e", red: "#cc4c4c", black: "#444",
+};
+let groups = [];
+let canManage = false;
+
+function whoChip(label, color) {
+  const c = el("span", { className: "who" }, label);
+  if (color) c.style.borderColor = CC_COLORS[color] || "";
+  return c;
+}
+
+function ruleRow(r, editable, removable) {
+  const tr = el("tr", {});
+  tr.append(el("td", {}, whoChip(r.label, r.color)));
+  for (const f of FLAGS) {
+    const st = r.owner ? "ok" : r.allow.includes(f) ? "ok" : r.deny.includes(f) ? "no" : "";
+    const td = el("td", {});
+    const b = el("button", {
+      className: `cell ${st}`, textContent: st === "ok" ? "✓" : st === "no" ? "✕" : "·",
+      disabled: !editable, title: st === "ok" ? "allowed" : st === "no" ? "denied" : "inherited",
+    });
+    b.onclick = () => {
+      const allow = r.allow.filter((x) => x !== f), deny = r.deny.filter((x) => x !== f);
+      if (st === "") allow.push(f); else if (st === "ok") deny.push(f);
+      cmd({ cmd: "perm", action: "rule", who: r.who, allow, deny });
+    };
+    td.append(b);
+    tr.append(td);
+  }
+  const act = el("td", { className: "act" });
+  if (r.canOwn) act.append(el("button", { className: "ghost", textContent: "♛", title: `Make ${r.who} the owner`, onclick: () => {
+    if (confirm(`Make ${r.who} the owner of this computer? You keep full rights.`)) cmd({ cmd: "perm", action: "owner", player: r.who });
+  } }));
+  if (removable) act.append(el("button", { className: "ghost", textContent: "✕", title: "Remove this rule",
+    onclick: () => cmd({ cmd: "perm", action: "rule", who: r.who, allow: [], deny: [] }) }));
+  tr.append(act);
+  return tr;
+}
+
 function renderRights() {
   const r = info;
   const canSee = r && r.online && r.role;
   $("rights").hidden = !canSee;
   if (!canSee) return;
   const open = r.role === "open";
+  const flags = r.flags || [];
+  canManage = !open && flags.includes("manage");
+  const boss = r.role === "owner" || r.role === "admin";
+  // grey out what this player may not do here
+  for (const f of FLAGS) $("app").classList.toggle(`lack-${f}`, !open && !flags.includes(f));
   $("r-open").hidden = !open;
-  $("f-user").hidden = r.role !== "owner";
-  $("r-info").textContent = open ? "" :
-    r.role === "owner" ? "You own this computer." : `Owner: ${r.owner || "-"}. You may use this player.`;
-  const sig = JSON.stringify([r.role, r.owner, r.users]);
-  if ($("r-users").dataset.sig === sig) return;
-  $("r-users").dataset.sig = sig;
-  const chips = [];
-  if (r.owner) chips.push(el("li", { className: "owner", title: "Owner" }, `${r.owner} (owner)`));
-  for (const u of r.users || []) {
-    const li = el("li", {}, u);
-    if (r.role === "owner") {
-      li.append(el("button", { textContent: "make owner", title: `Make ${u} the owner`, onclick: () => {
-        if (confirm(`Make ${u} the owner of this computer? You keep your rights as a user.`)) cmd({ cmd: "perm", action: "owner", player: u });
-      } }));
-      li.append(el("button", { textContent: "\u2715", title: `Remove ${u}`, onclick: () => cmd({ cmd: "perm", action: "remove", player: u }) }));
-    }
-    chips.push(li);
+  $("f-rule").hidden = !canManage;
+  $("r-table").hidden = open;
+  $("r-info").textContent = open ? "" : r.role === "owner" ? "You own this computer." :
+    `Owner: ${r.owner || "-"}. ${r.role === "admin" ? "You are a server admin." : `You may: ${flags.join(", ") || "nothing"}.`}`;
+  const sig = JSON.stringify([r.role, r.owner, r.rules, flags, groups.map((g) => [g.id, g.name, g.color])]);
+  if ($("r-table").dataset.sig === sig) return;
+  $("r-table").dataset.sig = sig;
+  const rows = [];
+  if (r.owner) rows.push(ruleRow({ who: r.owner, label: `${r.owner} (owner)`, owner: true, allow: [], deny: [] }, false, false));
+  const rules = r.rules || [];
+  const everyone = rules.find((x) => x.who === "everyone") || { who: "everyone", label: "everyone", allow: [], deny: [] };
+  const mine = (x) => [...x.allow, ...x.deny].every((f) => flags.includes(f));
+  rows.push(ruleRow(everyone, canManage, false));
+  const order = (x) => (x.who.startsWith("g:") ? 0 : 1);
+  for (const x of rules.filter((x) => x.who !== "everyone").sort((a, b) => order(a) - order(b) || a.label.localeCompare(b.label))) {
+    const player = !x.who.startsWith("g:");
+    rows.push(ruleRow({ ...x, canOwn: boss && player }, canManage && (boss || mine(x)), canManage && (boss || mine(x))));
   }
-  $("r-users").replaceChildren(...chips);
+  $("r-table").tBodies[0].replaceChildren(...rows);
+  // subjects for a new rule: players and groups without a rule yet
+  const used = new Set(rules.map((x) => x.who));
+  const sel = $("rule-who");
+  const keep = sel.value;
+  sel.replaceChildren(el("option", { value: "", textContent: "Player..." }),
+    ...groups.filter((g) => !used.has(`g:${g.id}`)).map((g) => el("option", { value: `g:${g.id}`, textContent: `@${g.name}` })));
+  sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
+  $("rule-player").hidden = sel.value !== "";
 }
+$("rule-who").onchange = () => { $("rule-player").hidden = $("rule-who").value !== ""; };
 $("claim").onclick = () => cmd({ cmd: "perm", action: "claim" });
-$("f-user").onsubmit = (ev) => {
+$("f-rule").onsubmit = (ev) => {
   ev.preventDefault();
-  const player = $("newuser").value.trim();
-  $("newuser").value = "";
-  cmd({ cmd: "perm", action: "add", player });
+  const who = $("rule-who").value || $("rule-player").value.trim();
+  if (!/^(g:[0-9a-f]+|[A-Za-z0-9_]{3,16})$/.test(who)) return;
+  $("rule-player").value = "";
+  cmd({ cmd: "perm", action: "rule", who, allow: PRESETS[$("rule-preset").value], deny: [] });
 };
 
+// ---------------------------------------------------------------- groups --
+async function groupCmd(body) {
+  try { await call("POST", "/api/web/groups", body); await loadGroups(); }
+  catch (e) { alert(e.message); }
+}
+let groupSig = "";
+async function loadGroups() {
+  const r = await call("GET", "/api/web/groups");
+  groups = r.groups || [];
+  $("groups").hidden = false;
+  if (!$("g-color").options.length) {
+    $("g-color").replaceChildren(...(r.colors || Object.keys(CC_COLORS)).map((c) => el("option", { value: c, textContent: c })));
+    $("g-color").value = "lightBlue";
+  }
+  const sig = JSON.stringify(groups);
+  if (sig === groupSig) return;
+  groupSig = sig;
+  $("g-list").replaceChildren(...groups.map((g) => {
+    const li = el("li", {});
+    const head = el("div", { className: "row between" });
+    const name = el("span", { className: "gname" }, el("i", { className: "dot" }), `@${g.name}`);
+    name.firstChild.style.background = CC_COLORS[g.color] || "#888";
+    head.append(name, el("span", { className: "muted small" }, `by ${g.owner}`));
+    li.append(head);
+    const chips = el("ul", { className: "chips" });
+    for (const m of g.members) {
+      const c = el("li", {}, m);
+      if (g.edit) c.append(el("button", { textContent: "✕", title: `Remove ${m}`, onclick: () => groupCmd({ action: "remove", id: g.id, player: m }) }));
+      chips.append(c);
+    }
+    if (!g.members.length) chips.append(el("li", { className: "muted" }, "no members"));
+    li.append(chips);
+    if (g.edit) {
+      const f = el("form", { className: "row" });
+      const inp = el("input", { placeholder: "Add member", maxLength: 16, pattern: "[A-Za-z0-9_]{3,16}", required: true });
+      const col = el("select", {}, ...Object.keys(CC_COLORS).map((c) => el("option", { value: c, textContent: c, selected: c === g.color })));
+      col.onchange = () => groupCmd({ action: "update", id: g.id, color: col.value });
+      f.append(inp, el("button", { type: "submit", textContent: "Add" }), col,
+        el("button", { type: "button", className: "ghost", textContent: "Rename", onclick: () => {
+          const n = prompt("New name", g.name);
+          if (n && n.trim()) groupCmd({ action: "update", id: g.id, name: n.trim() });
+        } }),
+        el("button", { type: "button", className: "ghost", textContent: "Delete", onclick: () => {
+          if (confirm(`Delete @${g.name}? Its rules on all computers stop working.`)) groupCmd({ action: "delete", id: g.id });
+        } }));
+      f.onsubmit = (ev) => { ev.preventDefault(); groupCmd({ action: "add", id: g.id, player: inp.value.trim() }); };
+      li.append(f);
+    }
+    return li;
+  }));
+}
+$("f-group").onsubmit = (ev) => {
+  ev.preventDefault();
+  const name = $("g-name").value.trim();
+  $("g-name").value = "";
+  if (name) groupCmd({ action: "create", name, color: $("g-color").value });
+};
+
+let pollN = 0;
 async function poll() {
   try {
     const any = await loadComputers();
     show(true);
+    if (pollN++ % 4 === 0) await loadGroups();
     if (!any) { info = null; state = null; renderRights(); $("offline").hidden = true; return; }
     const r = await call("GET", `/api/web/state?cid=${encodeURIComponent(pc)}`);
     info = r;

@@ -14,10 +14,13 @@
 //!  4. The browser posts name + code to /api/web/verify and gets a session cookie
 //!     (HttpOnly, SameSite=Strict, 30 days) for that player.
 //!
-//! Rights: every computer reports its owner and users (settings on the computer, which also
-//! re-checks every command). A signed-in player controls the computers that list them. A
-//! computer without owner/users can only be controlled by sessions whose code came from it.
-//! The owner manages users from the dashboard; an open computer can be claimed from it.
+//! Rights (like Discord): every computer reports its owner and rules (settings on the computer,
+//! which also re-checks every command). A rule allows / denies single rights (play, queue,
+//! volume, settings, ingame, manage) for everyone, a group or a player; order everyone ->
+//! groups -> player, deny before allow. The owner has every right. Groups (name, color,
+//! members) live on this server and are pushed to the computers. Server admins (CCYT_ADMINS)
+//! have every right everywhere. A computer without owner/rules can only be controlled by
+//! sessions whose code came from it; it can be claimed from the dashboard.
 //!
 //! Hardening: rate limits per IP and per name, sessions/secrets stored as SHA-256 hashes,
 //! POSTs need the custom header X-CCYT-Web (forces a CORS preflight, which is never allowed),
@@ -56,46 +59,171 @@ struct Client {
     tx: mpsc::UnboundedSender<String>,
     state: Option<(Instant, Value)>,
     queue: Value,
-    /// owner + users as reported by the computer (None until its first state)
+    /// owner + rules as reported by the computer (None until its first state)
     acl: Option<Acl>,
+}
+
+pub const FLAGS: [&str; 6] = ["play", "queue", "volume", "settings", "ingame", "manage"];
+const ALL: u8 = 0b11_1111;
+/// rights of the "users" of v1.6 computers: everything but managing rights
+const LEGACY_USER: u8 = ALL & !(1 << 5);
+pub const COLORS: [&str; 16] = [
+    "white", "orange", "magenta", "lightBlue", "yellow", "lime", "pink", "gray", "lightGray", "cyan", "purple", "blue",
+    "brown", "green", "red", "black",
+];
+
+fn flag_bit(name: &str) -> Option<u8> {
+    FLAGS.iter().position(|f| *f == name).map(|i| 1 << i)
+}
+fn flags_from(v: Option<&Value>) -> u8 {
+    v.and_then(Value::as_array).map_or(0, |a| a.iter().filter_map(Value::as_str).filter_map(flag_bit).fold(0, |x, b| x | b))
+}
+fn flag_names(f: u8) -> Vec<&'static str> {
+    FLAGS.iter().enumerate().filter(|(i, _)| f & (1 << i) != 0).map(|(_, n)| *n).collect()
+}
+/// "everyone", a Minecraft name or "g:<group id>"
+fn valid_who(s: &str) -> bool {
+    s == "everyone"
+        || valid_player(s)
+        || s.strip_prefix("g:").is_some_and(|g| (1..=32).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+/// "@DJs" for group rules, else the name
+fn who_label(who: &str, groups: &HashMap<String, Group>) -> String {
+    match who.strip_prefix("g:") {
+        Some(g) => groups.get(g).map_or("@(deleted group)".to_string(), |g| format!("@{}", g.name)),
+        None => who.to_string(),
+    }
+}
+
+/// "play+queue -volume"
+fn rule_text(allow: u8, deny: u8) -> String {
+    let mut t = flag_names(allow).join("+");
+    for d in flag_names(deny) {
+        t.push_str(&format!("{}-{d}", if t.is_empty() { "" } else { " " }));
+    }
+    if t.is_empty() { "-".into() } else { t }
+}
+
+/// Flag needed for a (sanitized) command.
+fn cmd_flag(c: &Value) -> u8 {
+    let name = match c["cmd"].as_str().unwrap_or("") {
+        "toggle" | "next" | "prev" | "seek" | "jump" => "play",
+        "add" | "remove" | "clear" => "queue",
+        "volume" => "volume",
+        "set" if matches!(c["key"].as_str(), Some("loop" | "shuffle")) => "play",
+        "set" => "settings",
+        _ => "manage",
+    };
+    flag_bit(name).unwrap_or(ALL)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Rule {
+    who: String,
+    allow: u8,
+    deny: u8,
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
 struct Acl {
     owner: Option<String>,
-    users: Vec<String>,
+    rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug)]
+struct Group {
+    name: String,
+    color: String,
+    owner: String,
+    members: Vec<String>,
+}
+
+impl Group {
+    fn has(&self, p: &str) -> bool {
+        self.members.iter().any(|m| m.eq_ignore_ascii_case(p))
+    }
 }
 
 impl Acl {
     fn from_state(v: &Value) -> Acl {
         let owner = v.get("owner").and_then(Value::as_str).filter(|s| valid_player(s)).map(String::from);
-        let users = v
-            .get("users")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).filter(|s| valid_player(s)).take(100).map(String::from).collect())
-            .unwrap_or_default();
-        Acl { owner, users }
+        let rules = match v.get("rules").and_then(Value::as_array) {
+            Some(a) => a
+                .iter()
+                .filter_map(|r| {
+                    let who = r.get("who")?.as_str().filter(|w| valid_who(w))?;
+                    Some(Rule { who: who.to_string(), allow: flags_from(r.get("allow")), deny: flags_from(r.get("deny")) })
+                })
+                .take(200)
+                .collect(),
+            // v1.6 computers: owner + users
+            None => v
+                .get("users")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| valid_player(s))
+                        .take(100)
+                        .map(|u| Rule { who: u.to_string(), allow: LEGACY_USER, deny: 0 })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        Acl { owner, rules }
     }
     fn open(&self) -> bool {
-        self.owner.is_none() && self.users.is_empty()
+        self.owner.is_none() && self.rules.is_empty()
+    }
+    fn is_owner(&self, p: &str) -> bool {
+        self.owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(p))
+    }
+    fn rule(&self, who: &str) -> Option<&Rule> {
+        self.rules.iter().find(|r| r.who.eq_ignore_ascii_case(who))
+    }
+    /// Rights of a player: everyone -> groups -> own rule, each deny before allow.
+    fn resolve(&self, p: &str, groups: &HashMap<String, Group>) -> u8 {
+        if self.is_owner(p) {
+            return ALL;
+        }
+        let apply = |f: &mut u8, rs: &[&Rule]| {
+            for r in rs {
+                *f &= !r.deny;
+            }
+            for r in rs {
+                *f |= r.allow;
+            }
+        };
+        let everyone: Vec<&Rule> = self.rules.iter().filter(|r| r.who == "everyone").collect();
+        let grp: Vec<&Rule> = self
+            .rules
+            .iter()
+            .filter(|r| r.who.strip_prefix("g:").and_then(|g| groups.get(g)).is_some_and(|g| g.has(p)))
+            .collect();
+        let own: Vec<&Rule> = self.rules.iter().filter(|r| r.who.eq_ignore_ascii_case(p)).collect();
+        let mut f = 0;
+        apply(&mut f, &everyone);
+        apply(&mut f, &grp);
+        apply(&mut f, &own);
+        f
     }
 }
 
-/// What a session may do on a computer: "owner", "user", "open" (unclaimed computer, code
-/// came from it) or None.
-fn access(sess: &Session, cid: &str, c: &Client) -> Option<&'static str> {
+/// What a session may do on a computer: role ("admin", "owner", "member", "open" = unclaimed
+/// computer whose code it was) and rights. None = nothing.
+fn access(sess: &Session, cid: &str, c: &Client, groups: &HashMap<String, Group>, admin: bool) -> Option<(&'static str, u8)> {
+    if admin {
+        return Some(("admin", ALL));
+    }
     match &c.acl {
         Some(acl) if !acl.open() => {
-            let p = &sess.player;
-            if acl.owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(p)) {
-                Some("owner")
-            } else if acl.users.iter().any(|u| u.eq_ignore_ascii_case(p)) {
-                Some("user")
-            } else {
-                None
+            if acl.is_owner(&sess.player) {
+                return Some(("owner", ALL));
             }
+            let f = acl.resolve(&sess.player, groups);
+            (f != 0).then_some(("member", f))
         }
-        _ => (sess.cid == cid).then_some("open"),
+        _ => (sess.cid == cid).then_some(("open", ALL)),
     }
 }
 
@@ -123,6 +251,12 @@ pub struct Web {
     codes: Mutex<Vec<Code>>,
     limits: Mutex<HashMap<String, Vec<Instant>>>,
     next_id: AtomicU64,
+    /// group id -> group
+    groups: Mutex<HashMap<String, Group>>,
+    /// multiroom: follower cid -> leader cid
+    links: Mutex<HashMap<String, String>>,
+    /// server admins (lowercase), CCYT_ADMINS
+    admins: Vec<String>,
     /// one save at a time: concurrent saves shared the temp file and failed
     save_lock: Mutex<()>,
     file: PathBuf,
@@ -159,15 +293,38 @@ fn valid_cid(s: &str) -> bool {
 }
 
 impl Web {
-    pub fn new(file: PathBuf, trust_proxy: bool) -> Self {
+    pub fn new(file: PathBuf, trust_proxy: bool, admins: &[String]) -> Self {
         let mut secrets = HashMap::new();
         let mut sessions = HashMap::new();
+        let mut groups = HashMap::new();
+        let mut links = HashMap::new();
         if let Ok(txt) = std::fs::read_to_string(&file) {
             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                 if let Some(m) = v.get("secrets").and_then(Value::as_object) {
                     for (k, h) in m {
                         if let Some(h) = h.as_str() {
                             secrets.insert(k.clone(), h.to_string());
+                        }
+                    }
+                }
+                if let Some(m) = v.get("groups").and_then(Value::as_object) {
+                    for (id, g) in m {
+                        let text = |k: &str| g.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                        let members = g
+                            .get("members")
+                            .and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_str).filter(|p| valid_player(p)).map(String::from).collect())
+                            .unwrap_or_default();
+                        groups.insert(
+                            id.clone(),
+                            Group { name: text("name"), color: text("color"), owner: text("owner"), members },
+                        );
+                    }
+                }
+                if let Some(m) = v.get("links").and_then(Value::as_object) {
+                    for (f, l) in m {
+                        if let Some(l) = l.as_str().filter(|l| valid_cid(l)) {
+                            links.insert(f.clone(), l.to_string());
                         }
                     }
                 }
@@ -195,6 +352,9 @@ impl Web {
             codes: Mutex::new(Vec::new()),
             limits: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            groups: Mutex::new(groups),
+            links: Mutex::new(links),
+            admins: admins.iter().filter(|a| valid_player(a)).map(|a| a.to_ascii_lowercase()).collect(),
             save_lock: Mutex::new(()),
             file,
             trust_proxy,
@@ -211,7 +371,15 @@ impl Web {
             .iter()
             .map(|(k, s)| (k.clone(), json!({"cid": s.cid, "player": s.player, "expires": s.expires})))
             .collect();
-        let body = json!({ "secrets": secrets, "sessions": sessions }).to_string();
+        let groups: serde_json::Map<String, Value> = self
+            .groups
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, g)| (k.clone(), json!({"name": g.name, "color": g.color, "owner": g.owner, "members": g.members})))
+            .collect();
+        let links = self.links.lock().unwrap().clone();
+        let body = json!({ "secrets": secrets, "sessions": sessions, "groups": groups, "links": links }).to_string();
         let tmp = self.file.with_extension("tmp");
         let ok = std::fs::write(&tmp, body).and_then(|_| {
             #[cfg(unix)]
@@ -265,6 +433,83 @@ impl Web {
         let key = sha_hex(token);
         let s = self.sessions.lock().unwrap().get(&key).cloned()?;
         (s.expires > now_unix()).then_some(s)
+    }
+
+    fn is_admin(&self, p: &str) -> bool {
+        self.admins.iter().any(|a| a.eq_ignore_ascii_case(p))
+    }
+
+    fn groups(&self) -> HashMap<String, Group> {
+        self.groups.lock().unwrap().clone()
+    }
+
+    /// Group members + admins for the computers' own rights checks.
+    fn groups_msg(&self) -> String {
+        let g: serde_json::Map<String, Value> = self
+            .groups()
+            .into_iter()
+            .map(|(id, g)| (id, json!({"name": g.name, "members": g.members})))
+            .collect();
+        json!({"type": "groups", "groups": g, "admins": self.admins}).to_string()
+    }
+
+    fn push_groups(&self) {
+        let msg = self.groups_msg();
+        for c in self.clients.lock().unwrap().values() {
+            let _ = c.tx.send(msg.clone());
+        }
+    }
+
+    fn leader_of(&self, cid: &str) -> Option<String> {
+        self.links.lock().unwrap().get(cid).cloned()
+    }
+
+    fn followers(&self, leader: &str) -> Vec<String> {
+        self.links.lock().unwrap().iter().filter(|(_, l)| *l == leader).map(|(f, _)| f.clone()).collect()
+    }
+
+    /// Hands the leader's position (and with `queue` its queue) on to the given followers.
+    fn relay(&self, leader: &str, to: &[String], queue: bool) {
+        if to.is_empty() {
+            return;
+        }
+        let clients = self.clients.lock().unwrap();
+        let msgs: Vec<String> = match clients.get(leader) {
+            None => vec![json!({"type": "sync", "offline": true}).to_string()],
+            Some(c) => {
+                let mut m = Vec::new();
+                if queue {
+                    m.push(json!({"type": "syncqueue", "queue": c.queue}).to_string());
+                }
+                if let Some((_, st)) = &c.state {
+                    let mut sync = json!({"type": "sync"});
+                    for k in ["playing", "pos", "epoch", "started", "idx", "track", "nextid", "dur", "crossfade", "sb"] {
+                        if let Some(x) = st.get(k) {
+                            sync[k] = x.clone();
+                        }
+                    }
+                    m.push(sync.to_string());
+                }
+                m
+            }
+        };
+        for f in to {
+            if let Some(c) = clients.get(f) {
+                for m in &msgs {
+                    let _ = c.tx.send(m.clone());
+                }
+            }
+        }
+    }
+
+    /// Tells a computer whom it follows (and sends the leader's current state).
+    fn send_follow(&self, cid: &str) {
+        let leader = self.leader_of(cid);
+        let label = leader.as_ref().and_then(|l| self.clients.lock().unwrap().get(l).map(|c| c.label.clone()));
+        self.send_to(cid, json!({"type": "follow", "leader": leader, "label": label}));
+        if let Some(l) = leader {
+            self.relay(&l, &[cid.to_string()], true);
+        }
     }
 
     fn send_to(&self, cid: &str, msg: Value) -> bool {
@@ -356,11 +601,15 @@ pub async fn control(
 async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: String) {
     let conn = s.web.next_id.fetch_add(1, Ordering::SeqCst);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let _ = tx.send(s.web.groups_msg());
     s.web.clients.lock().unwrap().insert(
         cid.clone(),
         Client { label: label.clone(), conn, tx, state: None, queue: json!([]), acl: None },
     );
     info!("web", "computer \"{label}\" connected");
+    if s.web.leader_of(&cid).is_some() {
+        s.web.send_follow(&cid);
+    }
     loop {
         tokio::select! {
             out = rx.recv() => {
@@ -376,21 +625,49 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
                         if let Some(c) = s.web.clients.lock().unwrap().get_mut(&cid) {
                             let acl = Acl::from_state(&v);
                             if c.acl.as_ref().is_some_and(|old| *old != acl) {
+                                let groups = s.web.groups();
+                                let rules: Vec<String> = acl
+                                    .rules
+                                    .iter()
+                                    .map(|r| format!("{} {}", who_label(&r.who, &groups), rule_text(r.allow, r.deny)))
+                                    .collect();
                                 info!(
                                     "web",
-                                    "\"{label}\" rights: owner {}, users: {}",
+                                    "\"{label}\" rights: owner {}, rules: {}",
                                     acl.owner.as_deref().unwrap_or("-"),
-                                    if acl.users.is_empty() { "-".to_string() } else { acl.users.join(", ") }
+                                    if rules.is_empty() { "-".to_string() } else { rules.join(", ") }
                                 );
                             }
                             c.acl = Some(acl);
                             c.state = Some((Instant::now(), v));
                         }
+                        s.web.relay(&cid, &s.web.followers(&cid), false);
                     }
                     Some("queue") => {
                         if let Some(c) = s.web.clients.lock().unwrap().get_mut(&cid) {
                             c.queue = v.get("queue").cloned().unwrap_or(json!([]));
                         }
+                        s.web.relay(&cid, &s.web.followers(&cid), true);
+                    }
+                    Some("fwd") => {
+                        // multiroom: a control on a follower acts on its leader
+                        let Some(leader) = s.web.leader_of(&cid) else { continue };
+                        let Some(mut c) = v.get("cmd").and_then(sanitize_cmd) else { continue };
+                        if matches!(c["cmd"].as_str(), Some("perm" | "set" | "volume")) {
+                            continue;
+                        }
+                        info!("web", "\"{label}\" (multiroom): {}", describe(&c));
+                        c["type"] = json!("cmd");
+                        c["by"] = json!(label);
+                        c["sync"] = json!(true);
+                        s.web.send_to(&leader, c);
+                    }
+                    Some("unfollow") => {
+                        if s.web.links.lock().unwrap().remove(&cid).is_some() {
+                            s.web.save();
+                            info!("web", "\"{label}\" plays alone again (multiroom)");
+                        }
+                        s.web.send_follow(&cid);
                     }
                     Some("code_result") => {
                         // the computer refused (not nearby, not whitelisted, chat failed): drop the code
@@ -416,9 +693,12 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
             }
         }
     }
-    let mut clients = s.web.clients.lock().unwrap();
-    if clients.get(&cid).is_some_and(|c| c.conn == conn) {
-        clients.remove(&cid);
+    let gone = {
+        let mut clients = s.web.clients.lock().unwrap();
+        clients.get(&cid).is_some_and(|c| c.conn == conn) && clients.remove(&cid).is_some()
+    };
+    if gone {
+        s.web.relay(&cid, &s.web.followers(&cid), false);
     }
     info!("web", "computer \"{label}\" disconnected");
 }
@@ -556,11 +836,13 @@ pub async fn computers(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response
     let Some(sess) = s.web.session(&h) else {
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
     let clients = s.web.clients.lock().unwrap();
     let mut list: Vec<Value> = clients
         .iter()
         .filter_map(|(cid, c)| {
-            let role = access(&sess, cid, c)?;
+            let (role, _) = access(&sess, cid, c, &groups, admin)?;
             let playing = c.state.as_ref().and_then(|(_, v)| v.get("playing")).and_then(Value::as_bool) == Some(true);
             Some(json!({"cid": cid, "label": c.label, "role": role, "playing": playing}))
         })
@@ -583,11 +865,13 @@ pub async fn state(
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
     let cid = pick_cid(&sess, q.get("cid").map(String::as_str));
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
     let clients = s.web.clients.lock().unwrap();
     let Some(c) = clients.get(&cid) else {
         return Json(json!({"player": sess.player, "cid": cid, "online": false})).into_response();
     };
-    let Some(role) = access(&sess, &cid, c) else {
+    let Some((role, flags)) = access(&sess, &cid, c, &groups, admin) else {
         return err(StatusCode::FORBIDDEN, "you have no rights on this computer");
     };
     let mut st = c.state.as_ref().map(|(t, v)| {
@@ -604,9 +888,29 @@ pub async fn state(
         v["queue"] = c.queue.clone();
     }
     let acl = c.acl.clone().unwrap_or_default();
+    let rules: Vec<Value> = acl
+        .rules
+        .iter()
+        .map(|r| {
+            let label = who_label(&r.who, &groups);
+            let color = r.who.strip_prefix("g:").and_then(|g| groups.get(g)).map(|g| g.color.clone());
+            json!({"who": r.who, "label": label, "color": color, "allow": flag_names(r.allow), "deny": flag_names(r.deny)})
+        })
+        .collect();
+    let leader = s.web.leader_of(&cid);
+    let follow = leader.as_ref().map(|l| {
+        json!({"cid": l, "label": clients.get(l).map(|x| x.label.clone()), "online": clients.contains_key(l)})
+    });
+    let followers: Vec<Value> = s
+        .web
+        .followers(&cid)
+        .iter()
+        .map(|f| json!({"cid": f, "label": clients.get(f).map(|x| x.label.clone()), "online": clients.contains_key(f)}))
+        .collect();
     Json(json!({
         "player": sess.player, "cid": cid, "label": c.label, "online": true, "role": role,
-        "owner": acl.owner, "users": acl.users, "state": st,
+        "flags": flag_names(flags), "owner": acl.owner, "rules": rules, "state": st,
+        "follow": follow, "followers": followers,
     }))
     .into_response()
 }
@@ -619,6 +923,12 @@ pub async fn search(
     if s.web.session(&h).is_none() {
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     }
+    if let Some(token) = q.get("more") {
+        return match s.yt.resolve_more(token).await {
+            Ok(r) => Json(json!(r)).into_response(),
+            Err(e) => err(StatusCode::BAD_GATEWAY, &e.to_string()),
+        };
+    }
     let Some(query) = q.get("q").filter(|v| !v.trim().is_empty()) else {
         return err(StatusCode::BAD_REQUEST, "missing q");
     };
@@ -626,6 +936,15 @@ pub async fn search(
         Ok(r) => Json(json!(r)).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, &e.to_string()),
     }
+}
+
+/// "22:00-07:00"
+fn valid_window(s: &str) -> bool {
+    let hm = |t: &str| -> bool {
+        let Some((h, m)) = t.trim().split_once(':') else { return false };
+        matches!((h.parse::<u32>(), m.parse::<u32>()), (Ok(h), Ok(m)) if h < 24 && m < 60 && m.to_string().len() <= 2 && h.to_string().len() <= 2)
+    };
+    s.split_once('-').is_some_and(|(a, b)| hm(a) && hm(b))
 }
 
 /// Only known commands with checked fields are forwarded to the computer.
@@ -639,9 +958,15 @@ fn sanitize_cmd(v: &Value) -> Option<Value> {
             let action = v.get("action")?.as_str()?;
             match action {
                 "claim" => json!({ "cmd": cmd, "action": action }),
-                "add" | "remove" | "owner" => {
+                "owner" => {
                     let player = v.get("player")?.as_str().map(str::trim).filter(|p| valid_player(p))?;
                     json!({ "cmd": cmd, "action": action, "player": player })
+                }
+                "rule" => {
+                    let who = v.get("who")?.as_str().map(str::trim).filter(|w| valid_who(w))?;
+                    let allow = flags_from(v.get("allow"));
+                    let deny = flags_from(v.get("deny")) & !allow;
+                    json!({ "cmd": cmd, "action": action, "who": who, "allow": flag_names(allow), "deny": flag_names(deny) })
                 }
                 _ => return None,
             }
@@ -659,6 +984,20 @@ fn sanitize_cmd(v: &Value) -> Option<Value> {
                 }
                 "shuffle" | "autoplay" | "sponsorblock" | "video" | "spatial" => {
                     json!({ "cmd": cmd, "key": key, "value": val.as_bool()? })
+                }
+                "crossfade" => json!({ "cmd": cmd, "key": key, "value": val.as_f64()?.clamp(0.0, 12.0).round() }),
+                "idlestop" => json!({ "cmd": cmd, "key": key, "value": val.as_f64()?.clamp(0.0, 240.0).round() }),
+                "quietvol" => json!({ "cmd": cmd, "key": key, "value": (val.as_f64()?.clamp(0.0, 1.0) * 100.0).round() / 100.0 }),
+                "quietmode" => {
+                    let s = val.as_str().filter(|s| matches!(*s, "pause" | "limit"))?;
+                    json!({ "cmd": cmd, "key": key, "value": s })
+                }
+                "quiet" => {
+                    let s = val.as_str()?.trim();
+                    if !(s.is_empty() || valid_window(s)) {
+                        return None;
+                    }
+                    json!({ "cmd": cmd, "key": key, "value": s })
                 }
                 _ => return None,
             }
@@ -697,35 +1036,48 @@ pub async fn cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(body): Json<
     let Some(sess) = s.web.session(&h) else {
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
+    if body.get("cmd").and_then(Value::as_str) == Some("follow") {
+        return follow_cmd(&s, &sess, &body);
+    }
     let Some(mut c) = sanitize_cmd(&body) else {
         return err(StatusCode::BAD_REQUEST, "invalid command");
     };
     let cid = pick_cid(&sess, body.get("cid").and_then(Value::as_str));
-    let (role, label) = {
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
+    let (acc, label, acl) = {
         let clients = s.web.clients.lock().unwrap();
         let Some(client) = clients.get(&cid) else {
             return err(StatusCode::SERVICE_UNAVAILABLE, "the player computer is offline");
         };
-        (access(&sess, &cid, client), client.label.clone())
+        (access(&sess, &cid, client, &groups, admin), client.label.clone(), client.acl.clone().unwrap_or_default())
     };
-    let Some(role) = role else {
+    let Some((role, flags)) = acc else {
         return err(StatusCode::FORBIDDEN, "you have no rights on this computer");
     };
     if c["cmd"] == "perm" {
-        let ok = match c["action"].as_str() {
-            Some("claim") => role == "open",
-            _ => role == "owner",
+        let boss = matches!(role, "owner" | "admin");
+        let why = match c["action"].as_str() {
+            Some("claim") => (role != "open").then_some("this computer already has an owner"),
+            Some("owner") => (!boss).then_some("only the owner can hand over this computer"),
+            _ if flags & flag_bit("manage").unwrap() == 0 => Some("you may not change rights here"),
+            _ => {
+                // managers may only hand out (or take away) rights they have themselves
+                let old = acl.rule(c["who"].as_str().unwrap_or("")).map_or(0, |r| r.allow | r.deny);
+                let new = flags_from(c.get("allow")) | flags_from(c.get("deny")) | old;
+                (!boss && new & !flags != 0).then_some("you can only hand out rights you have yourself")
+            }
         };
-        if !ok {
-            return err(StatusCode::FORBIDDEN, "only the owner of this computer can change rights");
+        if let Some(why) = why {
+            return err(StatusCode::FORBIDDEN, why);
         }
-        good!(
-            "web",
-            "{} on \"{label}\": rights {} {}",
-            sess.player,
-            c["action"].as_str().unwrap_or(""),
-            c["player"].as_str().unwrap_or(&sess.player)
-        );
+        let mut shown = c.clone();
+        if let Some(w) = c["who"].as_str() {
+            shown["who"] = json!(who_label(w, &groups));
+        }
+        good!("web", "{} on \"{label}\": {}", sess.player, describe(&shown));
+    } else if flags & cmd_flag(&c) == 0 {
+        return err(StatusCode::FORBIDDEN, "you do not have the right for this here");
     } else if !matches!(c["cmd"].as_str(), Some("volume" | "seek")) {
         info!("web", "{} on \"{label}\": {}", sess.player, describe(&c));
     }
@@ -736,6 +1088,183 @@ pub async fn cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(body): Json<
     } else {
         err(StatusCode::SERVICE_UNAVAILABLE, "the player computer is offline")
     }
+}
+
+/// Multiroom: {cmd: "follow", cid: <follower>, leader: <cid> | ""}. Needs the settings right on
+/// the follower and the play right on the leader. No chains: a leader follows nobody.
+fn follow_cmd(s: &AppState, sess: &Session, body: &Value) -> Response {
+    let cid = pick_cid(sess, body.get("cid").and_then(Value::as_str));
+    let leader = body.get("leader").and_then(Value::as_str).unwrap_or("").to_string();
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
+    let settings = flag_bit("settings").unwrap();
+    let play = flag_bit("play").unwrap();
+    let (flabel, llabel) = {
+        let clients = s.web.clients.lock().unwrap();
+        let Some(fc) = clients.get(&cid) else {
+            return err(StatusCode::SERVICE_UNAVAILABLE, "the player computer is offline");
+        };
+        if access(sess, &cid, fc, &groups, admin).is_none_or(|(_, f)| f & settings == 0) {
+            return err(StatusCode::FORBIDDEN, "you need the settings right on this computer");
+        }
+        let llabel = if leader.is_empty() {
+            None
+        } else if leader == cid {
+            return err(StatusCode::BAD_REQUEST, "a computer cannot play along with itself");
+        } else {
+            let Some(lc) = clients.get(&leader).filter(|_| valid_cid(&leader) && leader != cid) else {
+                return err(StatusCode::BAD_REQUEST, "that computer is not online");
+            };
+            if access(sess, &leader, lc, &groups, admin).is_none_or(|(_, f)| f & play == 0) {
+                return err(StatusCode::FORBIDDEN, "you need the play right on the other computer");
+            }
+            Some(lc.label.clone())
+        };
+        (fc.label.clone(), llabel)
+    };
+    {
+        let mut links = s.web.links.lock().unwrap();
+        if leader.is_empty() {
+            links.remove(&cid);
+        } else {
+            if links.contains_key(&leader) {
+                return err(StatusCode::CONFLICT, "that computer plays along with another one itself");
+            }
+            if links.values().any(|l| *l == cid) {
+                return err(StatusCode::CONFLICT, "other computers play along with this one");
+            }
+            links.insert(cid.clone(), leader.clone());
+        }
+    }
+    s.web.save();
+    s.web.send_follow(&cid);
+    match llabel {
+        Some(l) => good!("web", "{}: \"{flabel}\" plays along with \"{l}\" (multiroom)", sess.player),
+        None => info!("web", "{}: \"{flabel}\" plays alone (multiroom)", sess.player),
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
+// ------------------------------------------------------------- groups ------
+
+/// All groups (everyone signed in may see them, to use them in rules).
+pub async fn groups(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    let admin = s.web.is_admin(&sess.player);
+    let mut list: Vec<Value> = s
+        .web
+        .groups()
+        .into_iter()
+        .map(|(id, g)| {
+            let edit = admin || g.owner.eq_ignore_ascii_case(&sess.player);
+            json!({"id": id, "name": g.name, "color": g.color, "owner": g.owner, "members": g.members, "edit": edit})
+        })
+        .collect();
+    list.sort_by_key(|g| g["name"].as_str().unwrap_or("").to_lowercase());
+    Json(json!({"groups": list, "admin": admin, "colors": COLORS})).into_response()
+}
+
+const MAX_GROUPS: usize = 200;
+const MAX_OWN_GROUPS: usize = 20;
+const MAX_MEMBERS: usize = 100;
+
+fn group_name(v: &Value) -> Option<String> {
+    let n: String = cc_text(v.get("name")?.as_str()?).trim().chars().take(24).collect();
+    (!n.is_empty()).then_some(n)
+}
+
+/// create {name, color} | update {id, name?, color?} | delete {id} | add / remove {id, player}
+/// | owner {id, player}. Only the group's owner or an admin may change a group.
+pub async fn group_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b): Json<Value>) -> Response {
+    if !csrf_ok(&h) {
+        return err(StatusCode::FORBIDDEN, "missing X-CCYT-Web header");
+    }
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    let admin = s.web.is_admin(&sess.player);
+    let action = b.get("action").and_then(Value::as_str).unwrap_or("");
+    let color = b.get("color").and_then(Value::as_str).filter(|c| COLORS.contains(c)).map(String::from);
+    let player = b.get("player").and_then(Value::as_str).map(str::trim).filter(|p| valid_player(p)).map(String::from);
+    let log;
+    {
+        let mut groups = s.web.groups.lock().unwrap();
+        let taken = |groups: &HashMap<String, Group>, n: &str, except: &str| {
+            groups.iter().any(|(id, g)| id != except && g.name.eq_ignore_ascii_case(n))
+        };
+        if action == "create" {
+            let Some(name) = group_name(&b) else { return err(StatusCode::BAD_REQUEST, "invalid group name") };
+            if taken(&groups, &name, "") {
+                return err(StatusCode::CONFLICT, "a group with this name exists");
+            }
+            let own = groups.values().filter(|g| g.owner.eq_ignore_ascii_case(&sess.player)).count();
+            if groups.len() >= MAX_GROUPS || (!admin && own >= MAX_OWN_GROUPS) {
+                return err(StatusCode::TOO_MANY_REQUESTS, "too many groups");
+            }
+            let id: String = random_bytes(4).iter().map(|b| format!("{b:02x}")).collect();
+            let g = Group {
+                name: name.clone(),
+                color: color.unwrap_or_else(|| "lightBlue".into()),
+                owner: sess.player.clone(),
+                members: Vec::new(),
+            };
+            groups.insert(id.clone(), g);
+            log = format!("created the group @{name}");
+        } else {
+            let id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let Some(g) = groups.get(&id).cloned() else { return err(StatusCode::NOT_FOUND, "no such group") };
+            if !admin && !g.owner.eq_ignore_ascii_case(&sess.player) {
+                return err(StatusCode::FORBIDDEN, "only the creator of the group can change it");
+            }
+            let mut g2 = g.clone();
+            match (action, player) {
+                ("delete", _) => {
+                    groups.remove(&id);
+                    log = format!("deleted the group @{}", g.name);
+                }
+                ("update", _) => {
+                    if let Some(name) = group_name(&b) {
+                        if taken(&groups, &name, &id) {
+                            return err(StatusCode::CONFLICT, "a group with this name exists");
+                        }
+                        g2.name = name;
+                    }
+                    if let Some(c) = color {
+                        g2.color = c;
+                    }
+                    log = format!("changed the group @{}", g2.name);
+                    groups.insert(id, g2);
+                }
+                ("add", Some(p)) => {
+                    if !g2.has(&p) {
+                        if g2.members.len() >= MAX_MEMBERS {
+                            return err(StatusCode::TOO_MANY_REQUESTS, "the group is full");
+                        }
+                        g2.members.push(p.clone());
+                    }
+                    log = format!("added {p} to @{}", g.name);
+                    groups.insert(id, g2);
+                }
+                ("remove", Some(p)) => {
+                    g2.members.retain(|m| !m.eq_ignore_ascii_case(&p));
+                    log = format!("removed {p} from @{}", g.name);
+                    groups.insert(id, g2);
+                }
+                ("owner", Some(p)) => {
+                    g2.owner = p.clone();
+                    log = format!("handed @{} over to {p}", g.name);
+                    groups.insert(id, g2);
+                }
+                _ => return err(StatusCode::BAD_REQUEST, "invalid group command"),
+            }
+        }
+    }
+    s.web.save();
+    s.web.push_groups();
+    good!("web", "{} {log}", sess.player);
+    Json(json!({"ok": true})).into_response()
 }
 
 /// Short text for the log
@@ -755,6 +1284,19 @@ fn describe(c: &Value) -> String {
             }
         }
         "set" => format!("{} = {}", c["key"].as_str().unwrap_or("?"), c["value"]),
+        "perm" => match c["action"].as_str().unwrap_or("") {
+            "claim" => "claimed the computer".into(),
+            "owner" => format!("made {} the owner", c["player"].as_str().unwrap_or("?")),
+            _ => {
+                let (a, d) = (flags_from(c.get("allow")), flags_from(c.get("deny")));
+                let who = c["who"].as_str().unwrap_or("?");
+                if a | d == 0 {
+                    format!("removed the rule of {who}")
+                } else {
+                    format!("rights of {who}: {}", rule_text(a, d))
+                }
+            }
+        },
         "toggle" => "play/pause".into(),
         other => other.to_string(),
     }
@@ -784,8 +1326,11 @@ mod tests {
         assert_eq!(a["tracks"].as_array().unwrap().len(), 1);
         assert_eq!(a["tracks"][0]["title"], "Kino");
         assert!(a["tracks"][0].get("x").is_none());
-        assert!(sanitize_cmd(&json!({"cmd": "perm", "action": "add", "player": "a b"})).is_none());
-        assert_eq!(sanitize_cmd(&json!({"cmd": "perm", "action": "add", "player": "Steve"})).unwrap()["player"], "Steve");
+        assert!(sanitize_cmd(&json!({"cmd": "perm", "action": "owner", "player": "a b"})).is_none());
+        assert!(sanitize_cmd(&json!({"cmd": "set", "key": "quiet", "value": "22:00-07:00"})).is_some());
+        assert!(sanitize_cmd(&json!({"cmd": "set", "key": "quiet", "value": "25:00-07:00"})).is_none());
+        assert_eq!(sanitize_cmd(&json!({"cmd": "set", "key": "crossfade", "value": 99})).unwrap()["value"], 12.0);
+        assert_eq!(sanitize_cmd(&json!({"cmd": "perm", "action": "owner", "player": "Steve"})).unwrap()["player"], "Steve");
     }
 
     #[test]
@@ -793,13 +1338,39 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut c = Client { label: "x".into(), conn: 1, tx, state: None, queue: json!([]), acl: None };
         let sess = |p: &str, cid: &str| Session { cid: cid.into(), player: p.into(), expires: 0 };
+        let mut groups = HashMap::new();
         // unknown / open computer: only sessions whose code came from it
-        assert_eq!(access(&sess("Steve", "pc1"), "pc1", &c), Some("open"));
-        assert_eq!(access(&sess("Steve", "pc2"), "pc1", &c), None);
+        assert_eq!(access(&sess("Steve", "pc1"), "pc1", &c, &groups, false), Some(("open", ALL)));
+        assert_eq!(access(&sess("Steve", "pc2"), "pc1", &c, &groups, false), None);
+        assert_eq!(access(&sess("Steve", "pc2"), "pc1", &c, &groups, true), Some(("admin", ALL)));
+        // v1.6 computer: owner + users
         c.acl = Some(Acl::from_state(&json!({"owner": "Steve", "users": ["Alex", "bad name"]})));
-        assert_eq!(c.acl.as_ref().unwrap().users, vec!["Alex"]);
-        assert_eq!(access(&sess("steve", "pc2"), "pc1", &c), Some("owner"));
-        assert_eq!(access(&sess("ALEX", "pc2"), "pc1", &c), Some("user"));
-        assert_eq!(access(&sess("Herobrine", "pc1"), "pc1", &c), None);
+        assert_eq!(c.acl.as_ref().unwrap().rules.len(), 1);
+        assert_eq!(access(&sess("steve", "pc2"), "pc1", &c, &groups, false), Some(("owner", ALL)));
+        assert_eq!(access(&sess("ALEX", "pc2"), "pc1", &c, &groups, false), Some(("member", LEGACY_USER)));
+        assert_eq!(access(&sess("Herobrine", "pc1"), "pc1", &c, &groups, false), None);
+        // Discord-like: everyone may play, group DJs may queue, Bob is a DJ but must not play
+        groups.insert(
+            "ab12".to_string(),
+            Group { name: "DJs".into(), color: "red".into(), owner: "Steve".into(), members: vec!["Bob".into(), "Eve".into()] },
+        );
+        c.acl = Some(Acl::from_state(&json!({"owner": "Steve", "rules": [
+            {"who": "everyone", "allow": ["play"]},
+            {"who": "g:ab12", "allow": ["queue", "volume"], "deny": ["play"]},
+            {"who": "Bob", "allow": ["volume"], "deny": ["queue"]},
+            {"who": "g:zz", "allow": ["play"]},
+        ]})));
+        assert_eq!(c.acl.as_ref().unwrap().rules.len(), 3); // "g:zz" is no valid id
+        let f = |p: &str| access(&sess(p, "pc2"), "pc1", &c, &groups, false).map(|x| flag_names(x.1));
+        assert_eq!(f("Herobrine"), Some(vec!["play"]));
+        assert_eq!(f("Eve"), Some(vec!["queue", "volume"]));
+        assert_eq!(f("bob"), Some(vec!["volume"]));
+        assert_eq!(cmd_flag(&json!({"cmd": "add"})), flag_bit("queue").unwrap());
+        assert_eq!(cmd_flag(&json!({"cmd": "set", "key": "shuffle"})), flag_bit("play").unwrap());
+        assert_eq!(cmd_flag(&json!({"cmd": "set", "key": "quiet"})), flag_bit("settings").unwrap());
+        let r = sanitize_cmd(&json!({"cmd": "perm", "action": "rule", "who": "g:ab12", "allow": ["play", "x"], "deny": ["play", "manage"]})).unwrap();
+        assert_eq!(r["allow"], json!(["play"]));
+        assert_eq!(r["deny"], json!(["manage"]));
+        assert!(sanitize_cmd(&json!({"cmd": "perm", "action": "rule", "who": "a b"})).is_none());
     }
 }

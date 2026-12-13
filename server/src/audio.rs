@@ -12,6 +12,13 @@
 //!   Server -> Text   {"type":"eof"} | {"type":"error","msg":".."}
 //! `skips` (SponsorBlock, absolute seconds) are already cut out of the audio; the client
 //! uses them to map played time to the position in the video.
+//!
+//! Crossfade (&xfade=<seconds>&next=<id>): the last `xfade` seconds of the track are held back.
+//! About 30 s before the end the next track is prepared (source + a waiting ffmpeg). At the end
+//! both are mixed (equal power) and the stream simply continues with the next track:
+//!   Server -> Text   {"type":"next","id":..,"duration":..,"skips":[..]}   before the first mixed block
+//! The client tells the server its next track any time with the text {"next":"<id>"} ("" = none).
+//! Without a next track (end of the queue) the held-back end is faded out.
 
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
@@ -21,7 +28,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::cache::Kind;
 use crate::self_update::ActiveGuard;
@@ -137,22 +144,46 @@ pub async fn early_fail(c: &mut Child, cached: bool) -> Option<String> {
     None
 }
 
-/// Pull protocol: every "n" from the client is answered with the next block;
-/// when the producer is done the client gets {"type":"eof"}.
-pub async fn serve_pull(ws: &mut WebSocket, rx: &mut mpsc::Receiver<Vec<u8>>) {
+/// What a stream producer hands to the pull loop.
+pub enum Out {
+    Block(Vec<u8>),
+    /// text message, sent right before the next block
+    Text(String),
+}
+
+/// Pull protocol: every "n" from the client is answered with the next block (text messages
+/// queued before it go first); when the producer is done the client gets {"type":"eof"}.
+/// {"next":"<id>"} from the client updates `next` (crossfade target).
+pub async fn serve_pull(ws: &mut WebSocket, rx: &mut mpsc::Receiver<Out>, next: Option<&watch::Sender<Option<String>>>) {
     while let Some(msg) = ws.recv().await {
         match msg {
-            Ok(Message::Text(t)) if t.as_str() == "n" => match rx.recv().await {
-                Some(block) => {
-                    if ws.send(Message::Binary(block.into())).await.is_err() {
+            Ok(Message::Text(t)) if t.as_str() == "n" => loop {
+                match rx.recv().await {
+                    Some(Out::Text(s)) => {
+                        if ws.send(Message::Text(s.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some(Out::Block(b)) => {
+                        if ws.send(Message::Binary(b.into())).await.is_err() {
+                            return;
+                        }
                         break;
                     }
-                }
-                None => {
-                    let _ = send_json(ws, json!({"type": "eof"})).await;
-                    break;
+                    None => {
+                        let _ = send_json(ws, json!({"type": "eof"})).await;
+                        return;
+                    }
                 }
             },
+            Ok(Message::Text(t)) => {
+                if let (Some(tx), Ok(v)) = (next, serde_json::from_str::<serde_json::Value>(t.as_str())) {
+                    if let Some(n) = v.get("next").and_then(|n| n.as_str()) {
+                        let id = Some(n.to_string()).filter(|x| crate::ytdlp::valid_id(x));
+                        let _ = tx.send(id);
+                    }
+                }
+            }
             Ok(Message::Close(_)) | Err(_) => break,
             _ => {}
         }
@@ -166,6 +197,203 @@ pub struct StreamParams {
     /// 1 = mono, 2 = left + right, 3 = left + right + mono
     pub ch: usize,
     pub sb: Vec<&'static str>,
+    /// crossfade length in seconds (0 = off) and the first next track
+    pub xfade: f64,
+    pub next: Option<String>,
+}
+
+/// Seconds of output audio for a track played from `start` with `skips` cut out.
+fn out_secs(duration: Option<f64>, start: f64, skips: &[(f64, f64)]) -> Option<f64> {
+    let d = duration?;
+    let cut: f64 = skips.iter().map(|(a, b)| (b.min(d) - a.max(start)).max(0.0)).sum();
+    Some((d - start - cut).max(0.0))
+}
+
+/// A next track, ready to be mixed in: its ffmpeg waits on the full pipe until it is read.
+struct Prep {
+    id: String,
+    child: Child,
+    duration: Option<f64>,
+    skips: Vec<(f64, f64)>,
+}
+
+async fn prepare(state: Arc<AppState>, id: String, sb: Vec<&'static str>, stereo: bool) -> Option<Prep> {
+    let (src, segs) = tokio::join!(open_source(&state, &id, Kind::Audio, false), state.sb.segments(&id, &sb, None));
+    let src = src.ok()?;
+    let mut skips = segs;
+    if let Some(d) = src.duration {
+        skips.retain(|(a, _)| *a < d - 1.0);
+    }
+    let keep = crate::sponsorblock::keep_expr(&skips, 0.0);
+    let child = spawn_ffmpeg(&state, &src, 0.0, stereo, keep.as_deref()).ok()?;
+    Some(Prep { id, child, duration: src.duration, skips })
+}
+
+/// Reads until `buf` is full or the stream ends; returns the bytes read.
+async fn read_full(r: &mut tokio::process::ChildStdout, buf: &mut [u8]) -> usize {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match r.read(&mut buf[filled..]).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => filled += n,
+        }
+    }
+    filled
+}
+
+/// Equal-power crossfade of interleaved u8 PCM (`frame` bytes per sample frame). `b` may be
+/// shorter than `a`: the rest of `a` keeps fading out.
+fn mix(a: &[u8], b: &[u8], frame: usize) -> Vec<u8> {
+    let frames = a.len() / frame;
+    let mut out = Vec::with_capacity(a.len());
+    for f in 0..frames {
+        let w = (f as f32 + 0.5) / frames as f32 * std::f32::consts::FRAC_PI_2;
+        let (wa, wb) = (w.cos(), w.sin());
+        for c in 0..frame {
+            let i = f * frame + c;
+            let sa = a[i] as f32 - 128.0;
+            let sb = b.get(i).map_or(0.0, |v| *v as f32 - 128.0);
+            out.push((sa * wa + sb * wb + 128.0).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    out
+}
+
+struct Reader {
+    state: Arc<AppState>,
+    tx: mpsc::Sender<Out>,
+    block: usize,
+    frame: usize,
+    ch: usize,
+    stereo: bool,
+    fade_bytes: usize,
+    sb: Vec<&'static str>,
+}
+
+impl Reader {
+    /// Sends PCM in blocks of the requested size (planes for stereo). false = client gone.
+    async fn send(&self, data: &[u8]) -> bool {
+        for part in data.chunks(self.block) {
+            let part = &part[..part.len() - part.len() % self.frame];
+            if part.is_empty() {
+                continue;
+            }
+            let b = if self.stereo { planes(part, self.ch) } else { part.to_vec() };
+            if self.tx.send(Out::Block(b)).await.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn run(self, mut child: Child, mut id: String, mut total: Option<f64>, mut next: watch::Receiver<Option<String>>) {
+        let rate = (RATE as usize * self.frame) as f64;
+        let mut consumed = 0usize;
+        // after a crossfade the old target is used up until the client names the next one
+        let mut used = false;
+        let wanted = |next: &mut watch::Receiver<Option<String>>, used: &mut bool| -> Option<String> {
+            if *used && !next.has_changed().unwrap_or(false) {
+                return None;
+            }
+            *used = false;
+            next.borrow_and_update().clone()
+        };
+        loop {
+            let Some(mut stdout) = child.stdout.take() else { return };
+            let mut tail: Vec<u8> = Vec::new();
+            let mut prep: Option<(String, tokio::task::JoinHandle<Option<Prep>>)> = None;
+            let mut buf = vec![0u8; self.block];
+            loop {
+                let n = read_full(&mut stdout, &mut buf).await;
+                if n == 0 {
+                    break;
+                }
+                consumed += n;
+                if self.fade_bytes == 0 {
+                    if !self.send(&buf[..n]).await {
+                        return;
+                    }
+                    continue;
+                }
+                // hold back the last `fade` seconds for the crossfade
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > self.fade_bytes {
+                    let mut excess = tail.len() - self.fade_bytes;
+                    excess -= excess % self.frame;
+                    let out: Vec<u8> = tail.drain(..excess).collect();
+                    if !self.send(&out).await {
+                        return;
+                    }
+                }
+                // prepare the next track about 30 s before the end
+                if let Some(t) = total {
+                    if t - consumed as f64 / rate < 30.0 {
+                        let want = wanted(&mut next, &mut used);
+                        if prep.as_ref().map(|p| &p.0) != want.as_ref() {
+                            prep = want.map(|w| {
+                                let h = tokio::spawn(prepare(self.state.clone(), w.clone(), self.sb.clone(), self.stereo));
+                                (w, h)
+                            });
+                        }
+                    }
+                }
+            }
+            if self.fade_bytes == 0 {
+                return;
+            }
+            // end of this track: mix the held-back end with the next one
+            let want = wanted(&mut next, &mut used);
+            if want.is_some() && prep.as_ref().map(|p| &p.0) != want.as_ref() {
+                let w = want.clone().unwrap();
+                prep = Some((w.clone(), tokio::spawn(prepare(self.state.clone(), w, self.sb.clone(), self.stereo))));
+            }
+            let ready = match prep {
+                Some((_, h)) if want.is_some() => {
+                    // a cached / prepared track is there at once; never let the speaker run dry
+                    tokio::time::timeout(Duration::from_millis(600), h).await.ok().and_then(|r| r.ok()).flatten()
+                }
+                _ => None,
+            };
+            let Some(mut p) = ready else {
+                // no next track: fade out
+                let silence = vec![128u8; tail.len()];
+                let out = mix(&tail, &silence, self.frame);
+                let _ = self.send(&out).await;
+                return;
+            };
+            let Some(mut bout) = p.child.stdout.take() else { return };
+            let mut head = vec![0u8; tail.len()];
+            let got = tokio::time::timeout(Duration::from_secs(3), read_full(&mut bout, &mut head)).await.unwrap_or(0);
+            head.truncate(got - got % self.frame);
+            if head.is_empty() {
+                let silence = vec![128u8; tail.len()];
+                let _ = self.send(&mix(&tail, &silence, self.frame)).await;
+                return;
+            }
+            let skips: Vec<[f64; 2]> = p.skips.iter().map(|(a, b)| [*a, *b]).collect();
+            let marker = json!({"type": "next", "id": p.id, "duration": p.duration, "skips": skips});
+            if self.tx.send(Out::Text(marker.to_string())).await.is_err() {
+                return;
+            }
+            info!(
+                "audio",
+                "↘ crossfade {} -> {} ({:.0} s)",
+                self.state.yt.title(&id),
+                self.state.yt.title(&p.id),
+                tail.len() as f64 / rate
+            );
+            if !self.send(&mix(&tail, &head, self.frame)).await {
+                return;
+            }
+            // continue with the next track in the same stream
+            p.child.stdout = Some(bout);
+            child = p.child;
+            id = p.id;
+            total = out_secs(p.duration, 0.0, &p.skips);
+            consumed = head.len();
+            used = true;
+        }
+    }
 }
 
 /// Splits interleaved stereo into planes: [L..][R..] (+ [M..] for ch = 3).
@@ -228,7 +456,7 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: StreamParams) {
             }
         }
     }
-    let Some(mut child) = child else {
+    let Some(child) = child else {
         fail!("audio", "{} cannot be played: {last_err}", state.yt.title(&id));
         let _ = send_json(&mut ws, json!({"type": "error", "msg": last_err})).await;
         return;
@@ -245,43 +473,32 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: StreamParams) {
         if skips.is_empty() { String::new() } else { format!(" · skipping {} SponsorBlock part(s)", skips.len()) }
     );
     let skips_json: Vec<[f64; 2]> = skips.iter().filter(|(_, b)| *b > p.start).map(|(a, b)| [*a, *b]).collect();
+    let xfade = p.xfade.clamp(0.0, 12.0);
     let meta = json!({"type": "meta", "rate": RATE, "chunk": p.chunk, "ch": p.ch, "start": p.start,
-                      "duration": duration, "skips": skips_json});
+                      "duration": duration, "skips": skips_json, "xfade": xfade});
     if !send_json(&mut ws, meta).await {
         return;
     }
 
     // Reader task: buffers a few blocks ahead so "n" can be answered immediately.
-    let mut stdout = child.stdout.take().expect("stdout piped");
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(6);
-    let (chunk, ch) = (p.chunk, p.ch);
+    let (tx, mut rx) = mpsc::channel::<Out>(6);
+    let (next_tx, next_rx) = watch::channel(p.next.clone());
     let frame = if stereo { 2 } else { 1 };
-    let reader = tokio::spawn(async move {
-        loop {
-            let want = chunk * frame;
-            let mut buf = vec![0u8; want];
-            let mut filled = 0;
-            while filled < want {
-                match stdout.read(&mut buf[filled..]).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => filled += n,
-                }
-            }
-            let last = filled < want;
-            buf.truncate(filled - filled % frame);
-            let block = if stereo { planes(&buf, ch) } else { buf };
-            if !block.is_empty() && tx.send(block).await.is_err() {
-                return;
-            }
-            if last {
-                return; // channel closes -> eof
-            }
-        }
-    });
+    let reader = Reader {
+        state: state.clone(),
+        tx,
+        block: p.chunk * frame,
+        frame,
+        ch: p.ch,
+        stereo,
+        fade_bytes: (xfade * RATE as f64) as usize * frame,
+        sb: p.sb.clone(),
+    };
+    let total = out_secs(duration, p.start, &skips);
+    let reader = tokio::spawn(reader.run(child, id.clone(), total, next_rx));
 
-    serve_pull(&mut ws, &mut rx).await;
+    serve_pull(&mut ws, &mut rx, Some(&next_tx)).await;
     reader.abort();
-    let _ = child.kill().await;
     info!("audio", "■ {title} stopped after {}", crate::log::dur(started.elapsed().as_secs_f64()));
 }
 

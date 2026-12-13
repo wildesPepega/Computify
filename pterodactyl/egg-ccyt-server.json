@@ -137,6 +137,26 @@
             "user_editable": true,
             "rules": "required|integer|min:0|max:100000",
             "field_type": "text"
+        },
+        {
+            "name": "Dashboard admins",
+            "description": "Minecraft names (comma separated) with every right on every player computer and every group in the web dashboard. Empty = none.",
+            "env_variable": "CCYT_ADMINS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:512",
+            "field_type": "text"
+        },
+        {
+            "name": "Music link converter (linkhop)",
+            "description": "linkhop instance for Spotify/Deezer/Tidal/Apple Music/SoundCloud links. 0 = off.",
+            "env_variable": "CCYT_LINKHOP",
+            "default_value": "https://linkhop.paul.wtf",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:256",
+            "field_type": "text"
         }
     ]
 }

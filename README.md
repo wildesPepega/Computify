@@ -39,7 +39,13 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Autoplay** (on by default, `Auto` button): when the last track of the queue starts, related tracks from YouTube's mix are appended.
 
-**Spotify and other services.** Paste a Spotify, Deezer, Tidal, Apple Music, SoundCloud or Bandcamp link (track, album or playlist, also `spotify:track:…`) into the search, in-game or in the dashboard. The server converts it with [linkhop](https://linkhop.paul.wtf/api/v1/docs) to the matching YouTube Music tracks: a track becomes one track, an album all its tracks, a playlist up to 100 tracks. Only the link is sent to linkhop. `CCYT_LINKHOP` sets another linkhop instance (`0` = off), `CCYT_LINKHOP_KEY` an API key.
+**Spotify and other services.** Paste a Spotify, Deezer, Tidal, Apple Music, SoundCloud or Bandcamp link (track, album or playlist, also `spotify:track:…`) into the search, in-game or in the dashboard. The server converts it with [linkhop](https://linkhop.paul.wtf/api/v1/docs) to the matching YouTube Music tracks: a track becomes one track, an album all its tracks, a playlist or an artist (top tracks) up to 100 tracks. Short links (`spotify.link`, `deezer.page.link`, `on.soundcloud.com`) work too. Spotify and Deezer playlists, albums and artists are read from the service itself, so private-looking editorial playlists work as well. Long lists start at once: the first 20 tracks play while the server converts the rest in the background and adds it to the queue. Only the link (and for Spotify/Deezer lists the track links) are sent to linkhop.
+
+**Crossfade** (default 4 s, menu, dashboard or `set ytplayer.crossfade 0..12`): the server mixes the end of a track into the start of the next one in the same stream (equal-power fade), so there is no gap and no reconnect. At the end of the queue the track fades out.
+
+**Quiet hours and auto-stop** (dashboard *Playback* card or settings): `ytplayer.quiet` (e.g. `22:00-07:00`, server clock) pauses the music or, with `ytplayer.quietmode limit`, caps the volume at `ytplayer.quietvol`. `ytplayer.idlestop` pauses after that many minutes without anyone within `ytplayer.idlerange` blocks of the Player Detector.
+
+**Multiroom.** In the dashboard (*Playback* card, *Multiroom*) a computer can play along with another one: same queue, same track, same position, within a few tenths of a second (the computers share the Minecraft server's clock and re-sync when they drift more than 0.4 s). Controls on the following computer, in-game or in the dashboard, act on the leading one; volume, quiet hours and auto-stop stay per room. You need the *settings* right on the follower and the *play* right on the leader. In-game: options menu, *Multiroom*, to play alone again. `CCYT_LINKHOP` sets another linkhop instance (`0` = off), `CCYT_LINKHOP_KEY` an API key.
 
 ## Web dashboard
 
@@ -52,12 +58,24 @@ Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser: now playing, pro
 3. The **Chat Box** sends the code privately to you, nobody else sees it (Advanced Peripherals 0.7 and 0.8 are supported). Without a Chat Box the code is shown on the computer's screens for a minute (anyone looking at the screen can read it).
 4. Enter the code. You stay signed in for 30 days.
 
-**Rights.** Each player computer can have an **owner** and **users**:
+**Rights** work like Discord roles. Every player computer can have an **owner** (may do everything) and **rules**. A rule is for *everyone*, a **group** or one player and allows (✓) or denies (✕) single rights:
 
-- Unclaimed computer (no owner, no users): everyone can use it in-game. In the dashboard only players whose code came from this computer can control it, and they can **claim** it (become its owner).
-- The owner adds and removes users in the dashboard (*Rights* card) and can hand over ownership. On the computer: `ytplayer owner <name>`, `ytplayer allow <name>`, `ytplayer deny <name>`, `ytplayer rights`.
-- A signed-in player controls every computer that lists them, from anywhere. Removing a user takes effect immediately.
-- **In-game lock:** with an owner or users set, monitors and keyboard only react while one of them is within `ytplayer.lockrange` blocks (default 8) of the computer's Player Detector; anyone else sees *Locked*. Ctrl+T is blocked the same way. Monitors do not report who touched them, so a stranger standing next to a user can still press buttons. Without a Player Detector the controls stay locked, but Ctrl+T works so the owner can never be locked out. `set ytplayer.lock false` turns the lock off. Protect the computer itself too (claims or a protection mod): whoever can break it or boot it from a disk can change its settings.
+| Right | Allows |
+|---|---|
+| `play` | play/pause, skip, seek, repeat, shuffle, jump in the queue |
+| `queue` | add, remove and clear tracks |
+| `volume` | change the volume |
+| `settings` | autoplay, video, SponsorBlock, crossfade, quiet hours, multiroom |
+| `ingame` | use the monitors and keyboard (lock, see below) |
+| `manage` | change the rules (only rights you have yourself) |
+
+Rules are applied in this order: everyone, then all groups the player is in, then the player's own rule, denies before allows. Example: everyone may `play`, the group *DJs* may also `queue`, and Eve is a DJ but has `queue` denied. Presets for new rules: *Listener* (play, volume), *DJ* (+ queue, in-game), *Trusted* (+ settings), *Admin* (+ manage). A player with no right at all gets no login code from that computer and does not see it in the dashboard.
+
+- **Groups** are made in the dashboard (*Groups* card): name, colour and members. Any signed-in player can create groups; only the creator (and admins) can change them. A group does nothing until a computer's rules list it, then it works on every such computer. The server sends the member lists to the computers, so the in-game lock knows them too.
+- **Admins:** `CCYT_ADMINS=Steve,Alex` gives these players every right on every computer and every group.
+- Unclaimed computer (no owner, no rules): everyone can use it in-game. In the dashboard only players whose code came from this computer can control it, and they can **claim** it.
+- On the computer: `ytplayer owner <name>`, `ytplayer allow <name|@group|everyone> [listener|dj|trusted|admin]` (default *trusted*), `ytplayer deny <name|@group|everyone>` (removes the rule), `ytplayer rights`. `ytplayer webtest <name>` shows what a player may do. Users of v1.6 become rules with *trusted*.
+- **In-game lock:** with an owner set, monitors and keyboard only react while a player with the `ingame` right is within `ytplayer.lockrange` blocks (default 8) of the computer's Player Detector; anyone else sees *Locked*. Ctrl+T is blocked the same way. Monitors do not report who touched them, so a stranger standing next to such a player can still press buttons. Without a Player Detector the controls stay locked, but Ctrl+T works so the owner can never be locked out. `set ytplayer.lock false` turns the lock off. Protect the computer itself too (claims or a protection mod): whoever can break it or boot it from a disk can change its settings.
 
 Security: codes are random (40 bit), valid for 5 minutes and one use, with 5 attempts. Login requests and code attempts are rate-limited per IP and per name. The server stores only SHA-256 hashes of codes and session tokens (`web.json`, mode 600). The cookie is `HttpOnly` and `SameSite=Strict`, and every state-changing request needs a custom header (CSRF). The page has a strict Content-Security-Policy. The dashboard only forwards a fixed set of commands with checked values, never code. *Web: sign out all* in the options menu ends every session that signed in with a code from that computer. The page always gives the same answer whether or not you are near a computer, so it does not reveal where players are.
 
@@ -84,6 +102,7 @@ Variables:
 | `CCYT_YTDLP_ARGS` | Extra yt-dlp arguments. |
 | `CCYT_AUDIO_FILTER` | Custom ffmpeg filter chain, for experts only. |
 | `CCYT_VERSION` | Release to install: `latest` or a tag such as `v1.0.0`. |
+| `CCYT_ADMINS` | Minecraft names (comma separated) with every right on every computer and group in the dashboard. |
 | `CCYT_LINKHOP` | linkhop instance for Spotify/Deezer/Tidal/Apple Music/SoundCloud links (default `https://linkhop.paul.wtf`, `0` = off). `CCYT_LINKHOP_KEY`: optional API key. |
 | `BUILD_FROM_SOURCE` | `1` compiles with cargo instead of downloading the binary. Needs about 1.5 GB of RAM. |
 
@@ -107,9 +126,9 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/related?id=..&limit=10` | Related tracks (YouTube mix) for autoplay. |
 | `GET /api/prefetch?id=..&video=0&sb=..` | Resolves and caches a track in the background; the client calls it for the next track. |
 | `GET /api/search?q=..&limit=10` | `{"results":[{id,title,author,duration}]}` |
-| `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly; Spotify/Deezer/Tidal/Apple Music/SoundCloud/Bandcamp links are converted via linkhop. |
+| `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly; Spotify/Deezer/Tidal/Apple Music/SoundCloud/Bandcamp links are converted via linkhop. Long lists return the first tracks and `"more":"<token>"`; `GET /api/resolve?more=<token>` returns the rest (once, within 10 minutes). |
 | `GET /api/thumb?id=..&w=..&h=..&fixed=f:111111,0:f0f0f0&fit=contain\|cover&dither=0.85` | Cover for `w`×`h` text cells: `{palette:[16], rows:[[text,fg,bg]]}`. `text` is base32-encoded, character = `128 + tonumber(c, 32)`. |
-| `WS /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..` | Pull protocol: the server first sends `{"type":"meta",...,"skips":[[a,b]]}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128): `ch=1` mono, `ch=2` left then right, `ch=3` left, right, mono (each `chunk` bytes). `sb` lists SponsorBlock categories; those segments are cut out and listed in `skips`. At the end the server sends `{"type":"eof"}`. |
+| `WS /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..` | Pull protocol: the server first sends `{"type":"meta",...,"skips":[[a,b]]}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128): `ch=1` mono, `ch=2` left then right, `ch=3` left, right, mono (each `chunk` bytes). `sb` lists SponsorBlock categories; those segments are cut out and listed in `skips`. At the end the server sends `{"type":"eof"}`. Crossfade: `&xfade=4&next=<id>`; the client may change the next track any time with the text `{"next":"<id>"}`. When the stream continues with the next track the server sends `{"type":"next","id":..,"duration":..,"skips":[..]}` right before the first mixed block. |
 | `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `k / fps` seconds of video after `start`, with the same `skips` cut out as in the audio. |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
 
@@ -173,7 +192,13 @@ set ytplayer.autoupdate false                      -- don't update the client fr
 set ytplayer.speakers speaker_0=left,speaker_1=right  -- stereo roles (normally via "ytplayer setup")
 set ytplayer.web false                             -- no web dashboard connection
 set ytplayer.webrange 8                            -- Player Detector range for web sign-in
-set ytplayer.lock false                            -- with owner/users: don't lock monitors/keyboard
+set ytplayer.crossfade 6                           -- crossfade in seconds, 0 = off (default 4)
+set ytplayer.quiet 22:00-07:00                     -- quiet hours (server clock), empty = off
+set ytplayer.quietmode limit                       -- during quiet hours: pause (default) or limit
+set ytplayer.quietvol 0.2                          -- volume cap for quietmode limit
+set ytplayer.idlestop 15                           -- pause after 15 min with nobody near the Player Detector
+set ytplayer.idlerange 16                          -- Player Detector range for idlestop
+set ytplayer.lock false                            -- with an owner: don't lock monitors/keyboard
 set ytplayer.lockrange 5                           -- Player Detector range for the lock (default 8)
 ```
 

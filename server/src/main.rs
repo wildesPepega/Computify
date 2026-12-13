@@ -68,6 +68,8 @@ pub struct Config {
     pub linkhop: Option<String>,
     pub linkhop_key: Option<String>,
     pub trust_proxy: bool,
+    /// Minecraft names with every right on every computer and every group
+    pub admins: Vec<String>,
 }
 
 fn find_in_path(bin: &str) -> Option<std::path::PathBuf> {
@@ -146,6 +148,9 @@ impl Config {
             },
             linkhop_key: env("CCYT_LINKHOP_KEY"),
             trust_proxy: matches!(env("CCYT_TRUST_PROXY").as_deref(), Some("1" | "true" | "yes")),
+            admins: env("CCYT_ADMINS")
+                .map(|v| v.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+                .unwrap_or_default(),
             update_repo: env("CCYT_UPDATE_REPO").unwrap_or_else(|| "wildesPepega/cctyt".into()),
             ytdlp_args: env("CCYT_YTDLP_ARGS")
                 .map(|s| s.split_whitespace().map(String::from).collect())
@@ -272,6 +277,9 @@ async fn search(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) 
 
 async fn resolve(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
     auth(&s, &q, &h)?;
+    if let Some(token) = q.get("more") {
+        return Ok(Json(json!(s.yt.resolve_more(token).await?)));
+    }
     let query = q.get("q").filter(|v| !v.trim().is_empty()).ok_or_else(|| bad("missing q"))?;
     let res = s.yt.resolve(query, num(&q, "limit", 10)).await?;
     Ok(Json(json!(res)))
@@ -377,7 +385,9 @@ async fn stream(
     let ch: usize = num(&q, "ch", 1usize).clamp(1, 3);
     let chunk: usize = num(&q, "chunk", 16384usize).clamp(1024, 131_072 / ch);
     let sb = sponsorblock::parse_categories(q.get("sb").map(String::as_str).unwrap_or(""));
-    let p = audio::StreamParams { id, start, chunk, ch, sb };
+    let xfade: f64 = num(&q, "xfade", 0.0f64);
+    let next = q.get("next").filter(|v| ytdlp::valid_id(v)).cloned();
+    let p = audio::StreamParams { id, start, chunk, ch, sb, xfade: if xfade.is_finite() { xfade } else { 0.0 }, next };
     Ok(ws.max_message_size(1 << 16).on_upgrade(move |sock| audio::handle(sock, s, p)))
 }
 
@@ -454,7 +464,7 @@ async fn main() {
         cache: cache::MediaCache::new(cfg.cache_dir.clone().into(), cfg.cache_mb),
         sb: sponsorblock::SponsorBlock::new(),
         active: Default::default(),
-        web: web::Web::new(cfg.web_file.clone().into(), cfg.trust_proxy),
+        web: web::Web::new(cfg.web_file.clone().into(), cfg.trust_proxy, &cfg.admins),
     });
     if cfg.autoupdate {
         self_update::spawn_periodic(cfg.update_repo.clone(), state.active.clone());
@@ -486,6 +496,7 @@ async fn main() {
             .route("/api/web/computers", get(web::computers))
             .route("/api/web/search", get(web::search))
             .route("/api/web/cmd", post(web::cmd))
+            .route("/api/web/groups", get(web::groups).post(web::group_cmd))
     } else {
         app
     };
@@ -501,6 +512,9 @@ async fn main() {
     info!("server", "dashboard   {}", onoff(cfg.web));
     info!("server", "auto-update {}", onoff(cfg.autoupdate));
     info!("server", "music links {}", cfg.linkhop.as_deref().map_or("off".to_string(), |u| format!("via {u}")));
+    if !cfg.admins.is_empty() {
+        info!("server", "admins      {}", cfg.admins.join(", "));
+    }
     // Pterodactyl waits for this line ("done" string of the egg): keep the prefix
     println!("ccyt listening on {} - ready. In Minecraft: wget http://<address>:<port>/ytplayer.lua", cfg.bind);
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())

@@ -33,13 +33,19 @@ settings.define("ytplayer.spatial", { description = "Positional speaker sound (f
 settings.define("ytplayer.videooffset", { description = "Video delay in seconds vs. audio (+ = later)", type = "number", default = 0 })
 settings.define("ytplayer.sponsorblock", { description = "Skip SponsorBlock segments (sponsors, non-music parts)", type = "boolean", default = true })
 settings.define("ytplayer.sbcats", { description = "SponsorBlock categories", type = "string", default = "sponsor,selfpromo,interaction,music_offtopic" })
+settings.define("ytplayer.crossfade", { description = "Crossfade between tracks in seconds (0 = off)", type = "number", default = 4 })
+settings.define("ytplayer.idlestop", { description = "Pause after this many minutes with nobody near the Player Detector (0 = off)", type = "number", default = 0 })
+settings.define("ytplayer.idlerange", { description = "Player Detector range for idlestop (blocks)", type = "number", default = 16 })
+settings.define("ytplayer.quiet", { description = "Quiet hours, e.g. 22:00-07:00 (server time, empty = off)", type = "string", default = "" })
+settings.define("ytplayer.quietmode", { description = "During quiet hours: pause | limit (volume capped at quietvol)", type = "string", default = "pause" })
+settings.define("ytplayer.quietvol", { description = "Volume cap during quiet hours with quietmode=limit (0..1)", type = "number", default = 0.3 })
 settings.define("ytplayer.autoplay", { description = "Continue with related tracks when the queue ends", type = "boolean", default = true })
 settings.define("ytplayer.autoupdate", { description = "Update this program from the server on start", type = "boolean", default = true })
 settings.define("ytplayer.speakers", { description = "Stereo roles, e.g. speaker_0=left,speaker_1=right (ytplayer setup)", type = "string", default = "" })
 settings.define("ytplayer.web", { description = "Connect to the web dashboard (remote control)", type = "boolean", default = true })
 settings.define("ytplayer.owner", { description = "Owner (Minecraft name): manages rights, see 'ytplayer rights'", type = "string", default = "" })
-settings.define("ytplayer.users", { description = "Players who may use this player (comma separated)", type = "string", default = "" })
-settings.define("ytplayer.lock", { description = "With owner/users: monitors and keyboard only work while one of them is near the Player Detector", type = "boolean", default = true })
+settings.define("ytplayer.rules", { description = "Rights of everyone / groups / players (ytplayer rights, web dashboard)", type = "table", default = {} })
+settings.define("ytplayer.lock", { description = "With an owner: monitors and keyboard only work while a player with in-game rights is near the Player Detector", type = "boolean", default = true })
 settings.define("ytplayer.lockrange", { description = "Player Detector range for the lock (blocks)", type = "number", default = 8 })
 settings.define("ytplayer.webrange", { description = "Player Detector range for web logins (blocks)", type = "number", default = 16 })
 settings.define("ytplayer.hidequeue", { description = "Displays with a hidden queue (set via the Queue button)", type = "string", default = "" })
@@ -66,82 +72,179 @@ end
 
 -- --------------------------------------------------------- Stereo setup ----
 -- ------------------------------------------------------------- Rights -------
--- owner: manages users (CLI / web dashboard). users: may control the player. Nobody set =
--- open for everyone (old behaviour).
+-- Like Discord: the owner has every right. Rules for "everyone", groups ("g:<id>", managed in
+-- the web dashboard, members pushed by the server) and players allow or deny single rights.
+-- Order: everyone, then groups, then the player's own rule; deny first, then allow.
+-- No owner and no rules = open for everyone (old behaviour).
+local FLAGS = { "play", "queue", "volume", "settings", "ingame", "manage" }
+local FLAG_OK = {}
+for _, f in ipairs(FLAGS) do FLAG_OK[f] = true end
+local PRESETS = {
+  listener = { "play", "volume" },
+  dj = { "play", "queue", "volume", "ingame" },
+  trusted = { "play", "queue", "volume", "settings", "ingame" },
+  admin = FLAGS,
+}
+
 local function nameOk(n) return type(n) == "string" and #n >= 3 and #n <= 16 and not n:find("[^%w_]") end
+local function whoOk(w) return w == "everyone" or nameOk(w) or (type(w) == "string" and w:match("^g:%x+$") ~= nil and #w <= 34) end
+local function flagList(l)
+  local out, seen = {}, {}
+  if type(l) == "table" then
+    for _, f in ipairs(l) do
+      if FLAG_OK[f] and not seen[f] then seen[f] = true; out[#out + 1] = f end
+    end
+  end
+  return out
+end
 local function aclOwner()
   local o = settings.get("ytplayer.owner") or ""
   return nameOk(o) and o or nil
 end
-local function aclUsers()
-  local out = {}
-  for n in (settings.get("ytplayer.users") or ""):gmatch("[^,%s]+") do
-    if nameOk(n) then out[#out + 1] = n end
+local function aclRules()
+  local r, out = settings.get("ytplayer.rules"), {}
+  if type(r) ~= "table" then return out end
+  for _, e in ipairs(r) do
+    if type(e) == "table" and whoOk(e.who) then out[#out + 1] = { who = e.who, allow = flagList(e.allow), deny = flagList(e.deny) } end
   end
   return out
 end
-local function aclOpen() return aclOwner() == nil and #aclUsers() == 0 end
-local function isOwner(name)
-  local o = aclOwner()
-  return o ~= nil and type(name) == "string" and o:lower() == name:lower()
-end
-local function hasRights(name)
-  if type(name) ~= "string" then return false end
-  if isOwner(name) then return true end
-  for _, u in ipairs(aclUsers()) do
-    if u:lower() == name:lower() then return true end
-  end
+local function aclOpen() return aclOwner() == nil and #aclRules() == 0 end
+local function sameName(a, b) return type(a) == "string" and type(b) == "string" and a:lower() == b:lower() end
+local function isOwner(name) return sameName(aclOwner(), name) end
+local function isAdmin(name)
+  local l = settings.get("ytplayer.admins")
+  if type(l) ~= "table" then return false end
+  for _, n in ipairs(l) do if sameName(n, name) then return true end end
   return false
 end
-local function setUsers(list)
-  local seen, out = {}, {}
-  for _, n in ipairs(list) do
-    if nameOk(n) and not seen[n:lower()] and not isOwner(n) then seen[n:lower()] = true; out[#out + 1] = n end
+local function groupCache()
+  local g = settings.get("ytplayer.groupcache")
+  return type(g) == "table" and g or {}
+end
+local function inGroup(gid, name)
+  local g = groupCache()[gid]
+  if type(g) ~= "table" or type(g.members) ~= "table" then return false end
+  for _, n in ipairs(g.members) do if sameName(n, name) then return true end end
+  return false
+end
+-- set of rights {flag = true} of a player on this computer
+local function perms(name)
+  local p = {}
+  if not nameOk(name) then return p end
+  if aclOpen() or isOwner(name) or isAdmin(name) then
+    for _, f in ipairs(FLAGS) do p[f] = true end
+    return p
   end
-  settings.set("ytplayer.users", table.concat(out, ","))
+  local function apply(list)
+    for _, e in ipairs(list) do for _, f in ipairs(e.deny) do p[f] = nil end end
+    for _, e in ipairs(list) do for _, f in ipairs(e.allow) do p[f] = true end end
+  end
+  local everyone, groups, own = {}, {}, {}
+  for _, e in ipairs(aclRules()) do
+    if e.who == "everyone" then everyone[#everyone + 1] = e
+    elseif e.who:sub(1, 2) == "g:" then
+      if inGroup(e.who:sub(3), name) then groups[#groups + 1] = e end
+    elseif sameName(e.who, name) then own[#own + 1] = e end
+  end
+  apply(everyone); apply(groups); apply(own)
+  return p
+end
+local function can(name, flag) return perms(name)[flag] == true end
+local function hasRights(name) return next(perms(name)) ~= nil end
+local function whoLabel(w)
+  if w == "everyone" then return "everyone" end
+  if w:sub(1, 2) == "g:" then
+    local g = groupCache()[w:sub(3)]
+    return "@" .. (type(g) == "table" and tostring(g.name) or "?")
+  end
+  return w
+end
+local function setRule(who, allow, deny)
+  local out, done = {}, false
+  allow, deny = flagList(allow), flagList(deny)
+  for _, e in ipairs(aclRules()) do
+    if sameName(e.who, who) then
+      if not done and (#allow > 0 or #deny > 0) then out[#out + 1] = { who = e.who, allow = allow, deny = deny } end
+      done = true
+    else
+      out[#out + 1] = e
+    end
+  end
+  if not done and (#allow > 0 or #deny > 0) then out[#out + 1] = { who = who, allow = allow, deny = deny } end
+  settings.set("ytplayer.rules", out)
   settings.save()
 end
-local function addUser(n) local l = aclUsers(); l[#l + 1] = n; setUsers(l) end
-local function removeUser(n)
-  local l = {}
-  for _, u in ipairs(aclUsers()) do if u:lower() ~= n:lower() then l[#l + 1] = u end end
-  setUsers(l)
+local function ruleOf(who)
+  for _, e in ipairs(aclRules()) do if sameName(e.who, who) then return e end end
 end
 local function setOwner(n)
   settings.set("ytplayer.owner", n or "")
   settings.save()
-  if n then removeUser(n) end
+  if n then setRule(n, {}, {}) end
+end
+local function ruleText(e)
+  local t = whoLabel(e.who) .. ": " .. (#e.allow > 0 and table.concat(e.allow, " ") or "-")
+  if #e.deny > 0 then t = t .. " (not " .. table.concat(e.deny, " ") .. ")" end
+  return t
 end
 local function rightsText()
   if aclOpen() then return "open: everyone may use this player" end
-  local u = aclUsers()
-  return "owner " .. (aclOwner() or "-") .. ", users: " .. (#u > 0 and table.concat(u, ", ") or "-")
+  local n = #aclRules()
+  return "owner " .. (aclOwner() or "-") .. ", " .. n .. " rule" .. (n == 1 and "" or "s")
+end
+-- "@name" -> "g:<id>" from the group cache
+local function parseWho(w)
+  if w == "everyone" or nameOk(w) then return w end
+  if type(w) == "string" and w:sub(1, 1) == "@" then
+    for gid, g in pairs(groupCache()) do
+      if type(g) == "table" and sameName(g.name, w:sub(2)) then return "g:" .. gid end
+    end
+  end
 end
 
--- the old web whitelist becomes the user list
+-- old formats: the web whitelist and the user list become rules
 do
   local old = settings.get("ytplayer.webusers")
-  if type(old) == "string" and old:find("%S") and (settings.get("ytplayer.users") or "") == "" then
-    settings.set("ytplayer.users", old)
+  local users = settings.get("ytplayer.users")
+  local list = {}
+  for _, v in pairs({ old or false, users or false }) do
+    if type(v) == "string" then for n in v:gmatch("[^,%s]+") do if nameOk(n) then list[#list + 1] = n end end end
   end
-  if old ~= nil then settings.unset("ytplayer.webusers"); settings.save() end
+  if #list > 0 and #aclRules() == 0 then
+    local rules = {}
+    for _, n in ipairs(list) do rules[#rules + 1] = { who = n, allow = PRESETS.trusted, deny = {} } end
+    settings.set("ytplayer.rules", rules)
+  end
+  if old ~= nil or users ~= nil then
+    settings.unset("ytplayer.webusers"); settings.unset("ytplayer.users"); settings.save()
+  end
 end
 
 if args[1] == "rights" or args[1] == "owner" or args[1] == "allow" or args[1] == "deny" then
-  local cmd, name = args[1], args[2]
-  if cmd ~= "rights" then
-    if cmd == "owner" and name == "-" then
-      setOwner(nil)
-    elseif not nameOk(name) then
-      error("Usage: ytplayer " .. cmd .. " <minecraft name>" .. (cmd == "owner" and "   (- = no owner)" or ""), 0)
-    elseif cmd == "owner" then setOwner(name)
-    elseif cmd == "allow" then addUser(name)
-    else removeUser(name) end
+  local cmd, name, preset = args[1], args[2], args[3] or "trusted"
+  if cmd == "owner" then
+    if name == "-" then setOwner(nil)
+    elseif nameOk(name) then setOwner(name)
+    else error("Usage: ytplayer owner <minecraft name>   (- = no owner)", 0) end
+  elseif cmd ~= "rights" then
+    local who = parseWho(name)
+    if not who then
+      error("Usage: ytplayer " .. cmd .. " <minecraft name | @group | everyone>" ..
+        (cmd == "allow" and " [listener|dj|trusted|admin]" or ""), 0)
+    end
+    if cmd == "allow" then
+      if not PRESETS[preset] then error("Presets: listener, dj, trusted, admin", 0) end
+      setRule(who, PRESETS[preset], {})
+    else
+      setRule(who, {}, {})
+    end
   end
   print("Rights: " .. rightsText())
+  for _, e in ipairs(aclRules()) do print("  " .. ruleText(e)) end
   if not aclOpen() then
     print("Lock: " .. (settings.get("ytplayer.lock") == false and "off" or
-      ("monitors/keyboard only work while one of them is within " ..
+      ("monitors/keyboard only work while a player with in-game rights is within " ..
        (settings.get("ytplayer.lockrange") or 8) .. " blocks of the Player Detector")))
   end
   return
@@ -213,6 +316,9 @@ if args[1] == "webtest" then
     print("  private message -> " .. (ok and "sent" or ("FAILED: " .. tostring(why))))
   end
   print("Rights: " .. rightsText())
+  local mine = {}
+  for _, f in ipairs(FLAGS) do if can(name, f) then mine[#mine + 1] = f end end
+  print("  " .. name .. " may: " .. (#mine > 0 and table.concat(mine, " ") or "nothing (no login code)"))
   print("Web connection enabled: " .. tostring(settings.get("ytplayer.web") ~= false))
   return
 end
@@ -299,7 +405,7 @@ local S = {
   skips = {}, -- SponsorBlock segments of the current stream (already cut out by the server)
   vfps = nil, -- measured video frame rate (shown in the header)
   results = {}, query = "", tab = "queue",
-  gen = 0, buffering = false, status = nil, statusT = 0, err = nil,
+  gen = 0, vgen = 0, buffering = false, status = nil, statusT = 0, err = nil,
 }
 
 local displays, displayByName, speakers = {}, {}, {}
@@ -451,7 +557,7 @@ end
 -- seconds of audio played since the stream started (nil before the first block)
 local function playedTime()
   if S.playing and S.t0 then
-    return math.min((os.epoch("utc") - S.t0) / 1000, S.pmax - S.p0)
+    return math.max(0, math.min((os.epoch("utc") - S.t0) / 1000, S.pmax - S.p0))
   end
 end
 
@@ -463,15 +569,24 @@ end
 
 local function bump()
   S.gen = S.gen + 1
+  S.vgen = S.vgen + 1
   S.t0 = nil
   os.queueEvent("ytp_ctl")
   os.queueEvent("ytp_art")
   dirty()
 end
 
+-- Multiroom: a following computer mirrors another one (the leader). Its controls act on the
+-- leader: the command goes to the server, which hands it on.
+local function followFwd(cmd)
+  if S.controlWs then pcall(S.controlWs.send, textutils.serialiseJSON({ type = "fwd", cmd = cmd })) end
+  setStatus("Sent to " .. ((S.follow and S.follow.label) or "the leader"))
+end
+
 local function playIndex(i)
   local track = S.queue[i]
   if not track then return end
+  if S.follow then return followFwd({ cmd = "jump", index = i, id = track.id }) end
   S.idx, S.playing, S.ended = i, true, false
   S.startAt = track.start or 0
   track.start = nil -- a link timestamp is only used for the first play
@@ -480,6 +595,7 @@ local function playIndex(i)
 end
 
 local function togglePlay()
+  if S.follow then return followFwd({ cmd = "toggle" }) end
   if S.idx == 0 or not S.queue[S.idx] then
     if #S.queue > 0 then playIndex(1) end
     return
@@ -508,8 +624,41 @@ local function nextIndex(auto)
   return nil
 end
 
+local function crossfadeSecs()
+  if S.follow then return clamp(tonumber(S.syncXfade) or 0, 0, 12) end
+  return clamp(tonumber(settings.get("ytplayer.crossfade")) or 0, 0, 12)
+end
+
+-- The track after the current one, fixed once per track (shuffle picks at random). The server
+-- crossfades into it, so the automatic track change has to pick the same one.
+local function plannedNext()
+  local p = S.plan
+  local cur = S.queue[S.idx]
+  if not cur then S.plan = nil; return nil end
+  if S.follow then -- the leader decides what comes next
+    S.plan = nil
+    if not S.syncNext then return nil end
+    for k = S.idx + 1, #S.queue do
+      if S.queue[k].id == S.syncNext then S.plan = { from = cur, idx = k, id = S.syncNext }; break end
+    end
+    if not S.plan then
+      for k = 1, #S.queue do
+        if S.queue[k].id == S.syncNext then S.plan = { from = cur, idx = k, id = S.syncNext }; break end
+      end
+    end
+    return S.plan
+  end
+  if S.shuffle and p and p.from == cur and S.queue[p.idx] and S.queue[p.idx].id == p.id then return p end
+  local i = nextIndex(true)
+  S.plan = i and { from = cur, idx = i, id = S.queue[i].id } or nil
+  return S.plan
+end
+
 local function nextTrack(auto)
+  if S.follow and not auto then return followFwd({ cmd = "next" }) end
   local i = nextIndex(auto)
+  local p = auto and S.plan
+  if p and p.from == S.queue[S.idx] and S.queue[p.idx] and S.queue[p.idx].id == p.id then i = p.idx end
   if i then
     playIndex(i)
   elseif auto then
@@ -519,6 +668,7 @@ local function nextTrack(auto)
 end
 
 local function prevTrack()
+  if S.follow then return followFwd({ cmd = "prev" }) end
   if curPos() > 4 or S.idx <= 1 then
     S.startAt = 0
     bump()
@@ -529,6 +679,7 @@ end
 
 local function seek(t)
   if not S.queue[S.idx] then return end
+  if S.follow then return followFwd({ cmd = "seek", pos = math.max(0, t) }) end
   if S.dur then t = clamp(t, 0, math.max(0, S.dur - 1)) else t = math.max(0, t) end
   S.startAt = t
   bump()
@@ -542,8 +693,18 @@ local function setVolume(v)
 end
 
 -- startIndex: which of the added tracks to start with (playlist link with &v=...)
+local function fwdTracks(list)
+  local out = {}
+  for k, t in ipairs(list) do
+    if k > 500 then break end
+    out[k] = { id = t.id, title = t.title, author = t.author, duration = t.duration }
+  end
+  return out
+end
+
 local function addTracks(list, playFirst, startIndex)
   if #list == 0 then return end
+  if S.follow then return followFwd({ cmd = "add", mode = playFirst and "now" or "queue", tracks = fwdTracks(list) }) end
   local first = #S.queue + 1
   for _, t in ipairs(list) do S.queue[#S.queue + 1] = t end
   local idx = first + clamp(startIndex or 1, 1, #list) - 1
@@ -551,6 +712,7 @@ local function addTracks(list, playFirst, startIndex)
 end
 
 local function playNow(track)
+  if S.follow then return followFwd({ cmd = "add", mode = "now", tracks = fwdTracks({ track }) }) end
   local pos = S.idx + 1
   table.insert(S.queue, pos, track)
   playIndex(pos)
@@ -558,6 +720,7 @@ end
 
 local function removeAt(i)
   if not S.queue[i] then return end
+  if S.follow then return followFwd({ cmd = "remove", index = i, id = S.queue[i].id }) end
   table.remove(S.queue, i)
   if i < S.idx then
     S.idx = S.idx - 1
@@ -577,6 +740,7 @@ local function removeAt(i)
 end
 
 local function clearQueue()
+  if S.follow then return followFwd({ cmd = "clear" }) end
   S.queue, S.idx, S.playing, S.ended, S.startAt, S.dur = {}, 0, false, false, 0, nil
   bump()
 end
@@ -596,10 +760,20 @@ local function doSearch(q)
       addTracks(list, false, (tonumber(res.start_index) or 0) + 1)
       if (S.query:gsub("^%s+", ""):gsub("%s+$", "")) == q then S.query = "" end -- clear the input
       S.tab = "queue"
-      if #list == 1 then
+      if #list == 1 and not res.more then
         setStatus("Added: " .. trunc(list[1].title, 40))
       else
-        setStatus(#list .. " tracks added")
+        setStatus(#list .. " tracks added" .. (res.more and ", loading more..." or ""), false, res.more and 60 or 5)
+      end
+      if res.more then
+        -- long Spotify/Deezer lists: the server converts the rest while the first tracks play
+        addJob(function()
+          local ok2, rest = pcall(api, "/api/resolve", { more = res.more })
+          if not ok2 then return setStatus(tostring(rest), true) end
+          local more = cleanTracks(rest.results)
+          addTracks(more, false)
+          setStatus(#more .. " more tracks added")
+        end)
       end
     else
       S.results = list
@@ -620,13 +794,17 @@ end
 -- samples here, with a soft limiter instead of hard clipping. Lookup table: byte -> sample.
 local toggleSpatial -- defined with the header (UI)
 local gainLut, lutGain = {}, nil
+-- volume with the quiet-hours cap (S.quietCap, set by quietLoop)
+local function effVolume()
+  return S.quietCap and math.min(S.volume, S.quietCap) or S.volume
+end
 local function sampleGain()
-  if S.spatial then return math.max(S.volume, 1) end
-  return S.volume
+  if S.spatial then return math.max(effVolume(), 1) end
+  return effVolume()
 end
 local function speakerVolume()
   -- spatial off: maximum range (3 = 48 blocks) for the flattest falloff, loudness via samples
-  if S.spatial then return S.volume end
+  if S.spatial then return effVolume() end
   return 3
 end
 local function buildLut(g)
@@ -678,6 +856,7 @@ local function speakerPlanes()
 end
 
 local function sbParam()
+  if S.follow then return S.syncSb or "" end
   return S.sponsorblock and (settings.get("ytplayer.sbcats") or "") or ""
 end
 
@@ -686,8 +865,12 @@ local function streamTrack(track, start, gen)
   S.buffering = true
   dirty()
   local ch, planes = speakerPlanes()
+  local xfade = crossfadeSecs()
+  local plan = xfade > 0 and plannedNext()
+  local sentNext = plan and plan.id or ""
   local url = WS_SERVER .. "/api/stream" .. query({
     id = track.id, start = string.format("%.2f", start), chunk = CHUNK, ch = ch, sb = sbParam(),
+    xfade = xfade, next = sentNext,
   })
   local ws, err = http.websocket(url)
   if not ws then return "error", err or "WebSocket connection failed" end
@@ -719,7 +902,19 @@ local function streamTrack(track, start, gen)
       ch = tonumber(meta.ch) or 1
       for i in pairs(planes) do planes[i] = 0 end
     end
-    ws.send("n")
+    -- tells the server which track to crossfade into (the queue may change while playing)
+    local function request()
+      if xfade > 0 then
+        local p = plannedNext()
+        local id = p and p.id or ""
+        if id ~= sentNext then
+          ws.send(textutils.serialiseJSON({ next = id }))
+          sentNext = id
+        end
+      end
+      ws.send("n")
+    end
+    request()
     while true do
       local msg, bin = receive(30)
       if S.gen ~= gen then return "abort" end
@@ -728,8 +923,33 @@ local function streamTrack(track, start, gen)
         local m = textutils.unserialiseJSON(msg) or {}
         if m.type == "eof" then return "eof" end
         if m.type == "error" then return "error", m.msg end
+        if m.type == "next" then
+          -- crossfade: the stream continues with the next track. It starts where the audio
+          -- queued so far ends.
+          local p = S.plan
+          local i = (p and S.queue[p.idx] and S.queue[p.idx].id == m.id) and p.idx or nil
+          if not i then
+            for k = S.idx + 1, #S.queue do if S.queue[k].id == m.id then i = k; break end end
+          end
+          if not i then
+            table.insert(S.queue, S.idx + 1, { id = m.id, title = "?", author = "" })
+            i = S.idx + 1
+          end
+          local switchAt = S.t0 and (S.t0 + (S.pmax - S.p0) * 1000) or os.epoch("utc")
+          S.idx, S.ended, S.startAt = i, false, 0
+          S.queue[i].start = nil
+          S.dur = tonumber(m.duration) or S.queue[i].duration
+          S.skips = type(m.skips) == "table" and m.skips or {}
+          S.p0, S.pmax, S.t0 = 0, 0, switchAt
+          S.plan = nil
+          S.vgen = S.vgen + 1
+          os.queueEvent("ytp_started")
+          os.queueEvent("ytp_art")
+          os.queueEvent("ytp_video")
+          dirty()
+        end
       else
-        ws.send("n") -- request the next block while this one plays
+        request() -- request the next block while this one plays
         local plen = math.floor(#msg / ch)
         local bufs = {}
         local pending = {}
@@ -749,6 +969,11 @@ local function streamTrack(track, start, gen)
         end
         if not S.t0 then
           S.t0 = os.epoch("utc"); S.buffering = false; S.started = true
+          if S.syncReq then -- multiroom: how long a (re)start takes, to start that much later in the track
+            local lat = clamp((S.t0 - S.syncReq) / 1000, 0, 5)
+            S.syncLat = S.syncLat and (S.syncLat + lat) / 2 or lat
+            S.syncReq = nil
+          end
           os.queueEvent("ytp_started")
           dirty()
         end
@@ -777,7 +1002,12 @@ local function audioLoop()
   local errors = 0
   while true do
     local track = S.queue[S.idx]
-    if S.playing and track and #speakers > 0 then
+    if S.playing and S.quietPause then
+      S.startAt = curPos()
+      S.playing = false
+      setStatus("Quiet hours until " .. S.quietPause, true, 8)
+      bump()
+    elseif S.playing and track and #speakers > 0 then
       local gen = S.gen
       S.started = false
       local res, msg = streamTrack(track, S.startAt or 0, gen)
@@ -789,7 +1019,9 @@ local function audioLoop()
         stopSpeakers()
       elseif res == "eof" then
         errors = 0
-        if drain(gen) and S.gen == gen then nextTrack(true) end
+        if drain(gen) and S.gen == gen then
+          if S.follow then S.playing, S.ended = false, true; bump() else nextTrack(true) end
+        end
       elseif res == "error" and S.gen == gen then
         stopSpeakers()
         errors = errors + 1
@@ -801,7 +1033,9 @@ local function audioLoop()
         else
           local timer = os.startTimer(2)
           repeat local e, p = os.pullEvent() until (e == "timer" and p == timer) or S.gen ~= gen
-          if S.gen == gen then nextTrack(true) end
+          if S.gen == gen then
+            if S.follow then S.playing = false; bump() else nextTrack(true) end
+          end
         end
       end
       dirty()
@@ -818,7 +1052,7 @@ end
 local function onTrackStarted()
   local track = S.queue[S.idx]
   if not track then return end
-  if S.autoplay and S.loop == "off" and S.idx == #S.queue and not track.relatedDone then
+  if S.autoplay and not S.follow and S.loop == "off" and S.idx == #S.queue and not track.relatedDone then
     track.relatedDone = true
     addJob(function()
       local ok, res = pcall(api, "/api/related", { id = track.id, limit = 10 })
@@ -854,6 +1088,54 @@ local function prefetchLoop()
   while true do
     os.pullEvent("ytp_started")
     onTrackStarted()
+  end
+end
+
+-- ----------------------------------------------------- Quiet hours / idle ---
+-- Quiet hours ("22:00-07:00", server time): pause or cap the volume. Idle stop: pause after
+-- N minutes with nobody near the Player Detector.
+local function quietWindow()
+  local q = settings.get("ytplayer.quiet") or ""
+  local h1, m1, h2, m2 = q:match("^%s*(%d+):(%d+)%s*%-%s*(%d+):(%d+)%s*$")
+  if not h1 then return nil end
+  local a, b = tonumber(h1) * 60 + tonumber(m1), tonumber(h2) * 60 + tonumber(m2)
+  if a == b then return nil end
+  local t = os.date("*t")
+  local now = t.hour * 60 + t.min
+  local inside
+  if a < b then inside = now >= a and now < b else inside = now >= a or now < b end
+  return inside, string.format("%02d:%02d", tonumber(h2), tonumber(m2))
+end
+
+local function quietLoop()
+  local lastSeen = os.epoch("utc")
+  while true do
+    local inside, untilT = quietWindow()
+    local mode = settings.get("ytplayer.quietmode") == "limit" and "limit" or "pause"
+    local pause = inside and mode == "pause" and untilT or nil
+    local cap = inside and mode == "limit" and clamp(tonumber(settings.get("ytplayer.quietvol")) or 0.3, 0, 1) or nil
+    if pause ~= S.quietPause or cap ~= S.quietCap then
+      S.quietPause, S.quietCap = pause, cap
+      if pause and S.playing then os.queueEvent("ytp_ctl") end
+      dirty()
+    end
+    local idle = tonumber(settings.get("ytplayer.idlestop")) or 0
+    local det = idle > 0 and findAny("player_detector", "playerDetector")
+    if det then
+      local ok, list = pcall(det.getPlayersInRange, tonumber(settings.get("ytplayer.idlerange")) or 16)
+      if not ok or type(list) ~= "table" or #list > 0 then lastSeen = os.epoch("utc"); S.syncIdle = nil end
+      if S.playing and os.epoch("utc") - lastSeen > idle * 60000 then
+        if S.follow then S.syncIdle = true end
+        S.startAt = curPos()
+        S.playing = false
+        bump()
+        setStatus("Paused: nobody nearby for " .. idle .. " min", false, 30)
+      end
+    else
+      lastSeen = os.epoch("utc")
+    end
+    local timer = os.startTimer(10)
+    repeat local e, p = os.pullEvent() until (e == "timer" and p == timer) or e == "ytp_quiet"
   end
 end
 
@@ -1711,11 +1993,26 @@ local function drawMenu(d)
     { "Spatial sound (3D)", onoff(S.spatial), toggleSpatial },
     { "SponsorBlock", onoff(S.sponsorblock), toggleSB },
     { "Autoplay", onoff(S.autoplay), toggleAutoplay },
+    { "Multiroom", S.follow and ("with " .. S.follow.label .. (S.follow.online and "" or " (offline)")) or "off", function()
+        if S.follow and S.controlWs then
+          pcall(S.controlWs.send, textutils.serialiseJSON({ type = "unfollow" }))
+        elseif not S.follow then
+          setStatus("Link computers in the web dashboard (Playback card)", false, 8)
+        end
+      end },
+    { "Crossfade", crossfadeSecs() > 0 and (crossfadeSecs() .. " s") or "off", function()
+        local steps = { 0, 2, 4, 6, 8, 12 }
+        local cur, nxt = crossfadeSecs(), 0
+        for _, v in ipairs(steps) do if v > cur then nxt = v; break end end
+        settings.set("ytplayer.crossfade", nxt)
+        settings.save()
+        setStatus(nxt > 0 and ("Crossfade " .. nxt .. " s (from the next track on)") or "Crossfade off")
+      end },
     { "Speakers", #speakers .. ", " .. stereo, function() setStatus("Stereo: run 'ytplayer setup' on the computer") end },
     { "Web dashboard", S.webOnline and SERVER:gsub("^%a+://", "") or "offline", function()
         setStatus("Open " .. SERVER .. " in a browser, sign in with your Minecraft name", false, 10)
       end },
-    { "Rights", aclOpen() and "open" or ((aclOwner() or "-") .. " +" .. #aclUsers()), function()
+    { "Rights", aclOpen() and "open" or ((aclOwner() or "-") .. " +" .. #aclRules()), function()
         setStatus(rightsText() .. ". Manage: web dashboard or 'ytplayer allow <name>'", false, 12)
       end },
     { "Lock (rights holders nearby)", aclOpen() and "-" or onoff(settings.get("ytplayer.lock") ~= false), function()
@@ -1861,7 +2158,7 @@ local function streamVideo(track, d, gen)
   local ws, werr = http.websocket(url)
   if not ws then return "error", werr end
   local function valid()
-    return S.gen == gen and S.video and fps == fpsSetting() and displayByName[d.name] == d and d.layout.art
+    return S.vgen == gen and S.video and fps == fpsSetting() and displayByName[d.name] == d and d.layout.art
       and d.layout.art.w == r.w and d.layout.art.h == r.h
   end
 
@@ -1926,7 +2223,7 @@ local function videoLoop()
     local track = S.queue[S.idx]
     local d = videoTarget()
     if S.video and S.playing and track and d and not track.noVideo and #speakers > 0 then
-      local res, msg = streamVideo(track, d, S.gen)
+      local res, msg = streamVideo(track, d, S.vgen)
       if res == "error" then
         track.noVideo = true -- keep the cover for this track, other tracks still try
         if not S.status then setStatus("No video: " .. tostring(msg or "unavailable")) end
@@ -1988,7 +2285,7 @@ end
 
 -- returns ok, reason
 local function deliverCode(player, code)
-  if not aclOpen() and not hasRights(player) then return false, "no rights on this computer" end
+  if not hasRights(player) then return false, "no rights on this computer" end
   local det = findAny("player_detector", "playerDetector")
   if det then
     local range = tonumber(settings.get("ytplayer.webrange")) or 16
@@ -2009,11 +2306,18 @@ local function deliverCode(player, code)
 end
 
 local function webState()
+  local cur = S.queue[S.idx]
   return textutils.serialiseJSON({
     type = "state", playing = S.playing, pos = curPos(), dur = S.dur, idx = S.idx,
+    -- multiroom: pos belongs to this moment (os.epoch is the same on all computers of a server)
+    epoch = S.playing and os.epoch("utc") or nil, started = S.t0 ~= nil, track = cur and cur.id,
+    nextid = S.plan and S.plan.id or nil, sb = sbParam(), follows = S.follow and S.follow.label or nil,
     volume = S.volume, loop = S.loop, shuffle = S.shuffle, autoplay = S.autoplay,
     sponsorblock = S.sponsorblock, video = S.video, spatial = S.spatial, buffering = S.buffering,
-    owner = aclOwner(), users = aclUsers(), lock = settings.get("ytplayer.lock") ~= false,
+    owner = aclOwner(), rules = aclRules(), lock = settings.get("ytplayer.lock") ~= false,
+    crossfade = crossfadeSecs(), idlestop = tonumber(settings.get("ytplayer.idlestop")) or 0,
+    quiet = settings.get("ytplayer.quiet") or "", quietmode = settings.get("ytplayer.quietmode") or "pause",
+    quietvol = tonumber(settings.get("ytplayer.quietvol")) or 0.3, quietnow = (S.quietPause or S.quietCap) and true or false,
   })
 end
 
@@ -2025,7 +2329,16 @@ local function webQueue()
   return textutils.serialiseJSON({ type = "queue", queue = q })
 end
 
+local SETTING_KEYS = { crossfade = "number", idlestop = "number", quiet = "string", quietmode = "string", quietvol = "number" }
 local function setFlag(key, value)
+  if SETTING_KEYS[key] then
+    if type(value) ~= SETTING_KEYS[key] then return end
+    settings.set("ytplayer." .. key, value)
+    settings.save()
+    os.queueEvent("ytp_quiet")
+    dirty()
+    return
+  end
   local cur = S[key]
   if key == "loop" then S.loop = value; dirty(); return end
   if cur == value then return end
@@ -2036,29 +2349,136 @@ local function setFlag(key, value)
   elseif key == "spatial" then toggleSpatial() end
 end
 
+-- ---------------------------------------------------------- Multiroom -----
+local function setFollow(m)
+  if type(m.leader) == "string" and m.leader ~= "" then
+    local was = S.follow
+    S.follow = { label = toCC(tostring(m.label or "?")), online = false }
+    if not was then
+      S.startAt = curPos(); S.playing = false; S.plan = nil
+      bump()
+      setStatus("Multiroom: plays along with " .. S.follow.label, false, 8)
+    end
+  elseif S.follow then
+    S.follow, S.syncNext, S.syncXfade, S.syncSb = nil, nil, nil, nil
+    S.startAt = curPos(); S.playing = false
+    bump()
+    setStatus("Multiroom: plays alone again", false, 8)
+  end
+  dirty()
+end
+
+local function syncQueue(q)
+  local cur = S.queue[S.idx]
+  S.queue = cleanTracks(q)
+  if cur and not (S.queue[S.idx] and S.queue[S.idx].id == cur.id) then
+    for k, t in ipairs(S.queue) do if t.id == cur.id then S.idx = k; break end end
+  end
+  if S.idx > #S.queue then S.idx = #S.queue end
+  dirty()
+end
+
+-- leader state -> same track, same position (re-seek when more than 0.4 s off)
+local function applySync(m)
+  local f, now = S.follow, os.epoch("utc")
+  if m.offline then
+    f.online = false
+    if S.playing then S.startAt = curPos(); S.playing = false; bump() end
+    return
+  end
+  f.online = true
+  S.syncXfade = tonumber(m.crossfade) or 0
+  S.syncNext = type(m.nextid) == "string" and m.nextid or nil
+  S.syncSb = type(m.sb) == "string" and m.sb or ""
+  local i = tonumber(m.idx) or 0
+  if not (S.queue[i] and S.queue[i].id == m.track) then
+    i = nil
+    for k, t in ipairs(S.queue) do if t.id == m.track then i = k; break end end
+  end
+  if not i then -- the leader plays nothing, or its queue has not arrived yet
+    if S.playing and not m.track then S.playing = false; bump() end
+    return
+  end
+  -- quiet hours / nobody nearby keep this room silent while the leader plays on
+  local playing = m.playing == true and not S.quietPause and not S.syncIdle
+  local target = tonumber(m.pos) or 0
+  if playing and m.started ~= false and tonumber(m.epoch) then
+    target = target + math.max(0, now - tonumber(m.epoch)) / 1000
+  end
+  local dur = tonumber(m.dur) or S.queue[i].duration
+  local function restart()
+    S.idx, S.dur, S.ended = i, dur, false
+    S.playing = playing
+    S.startAt = playing and (target + (S.syncLat or 0.8)) or target
+    S.syncReq = playing and now or nil
+    S.syncT = now
+    bump()
+  end
+  if i ~= S.idx then return restart() end
+  if playing ~= S.playing then
+    if playing and dur and target > dur - 2 then return end -- the leader is finishing this track
+    return restart()
+  end
+  if playing then
+    if not S.t0 or now - (S.syncT or 0) < 5000 then return end
+    if math.abs(curPos() - target) > 0.4 then restart() end
+  elseif math.abs((S.startAt or 0) - target) > 0.5 then
+    S.startAt = target
+    dirty()
+  end
+end
+
+-- right needed for a web command
+local CMD_FLAG = {
+  toggle = "play", next = "play", prev = "play", seek = "play", jump = "play",
+  add = "queue", remove = "queue", clear = "queue", volume = "volume",
+}
+local function cmdFlag(m)
+  if m.cmd == "set" then return (m.key == "loop" or m.key == "shuffle") and "play" or "settings" end
+  if m.cmd == "perm" then return "manage" end
+  return CMD_FLAG[m.cmd]
+end
+
 local function webCommand(m)
   local c, by = m.cmd, toCC(tostring(m.by or "web"))
   -- the server checks rights too; the computer has the final say (rights may have changed)
-  if not aclOpen() and not hasRights(m.by) then
-    return setStatus("Web: " .. by .. " has no rights here", true)
+  if c == "perm" and m.action == "claim" then
+    if not aclOpen() or not nameOk(m.by) then return end
+    setOwner(m.by)
+    setStatus(by .. " is now the owner")
+    lockState.t = nil
+    return
+  end
+  local flag = cmdFlag(m)
+  -- m.sync: sent on by the server from a computer that plays along with this one
+  if not m.sync and (not flag or not can(m.by, flag)) then
+    return setStatus("Web: " .. by .. " may not do that here", true)
+  end
+  if S.follow and (flag == "play" or flag == "queue") and c ~= "set" then
+    local fwd = {}
+    for k, v in pairs(m) do if k ~= "type" and k ~= "by" and k ~= "sync" then fwd[k] = v end end
+    return followFwd(fwd)
   end
   if c == "perm" then
-    local p = m.player
-    if m.action == "claim" then
-      if not aclOpen() or not nameOk(m.by) then return end
-      setOwner(m.by)
-      setStatus(by .. " is now the owner")
-    elseif not isOwner(m.by) then
-      return setStatus("Web: only the owner can change rights", true)
-    elseif m.action == "add" and nameOk(p) then
-      addUser(p); setStatus(by .. " allowed " .. p)
-    elseif m.action == "remove" and nameOk(p) then
-      removeUser(p); setStatus(by .. " removed " .. p)
-    elseif m.action == "owner" and nameOk(p) then
+    local boss = isOwner(m.by) or isAdmin(m.by)
+    if m.action == "owner" then
+      if not boss or not nameOk(m.player) then return setStatus("Web: only the owner can hand over the computer", true) end
       local old = aclOwner()
-      setOwner(p)
-      if old then addUser(old) end
-      setStatus(p .. " is now the owner")
+      setOwner(m.player)
+      if old and not sameName(old, m.player) then setRule(old, PRESETS.admin, {}) end
+      setStatus(toCC(m.player) .. " is now the owner")
+    elseif m.action == "rule" and whoOk(m.who) then
+      -- managers may only hand out rights they have themselves
+      if not boss then
+        local mine, old = perms(m.by), ruleOf(m.who) or { allow = {}, deny = {} }
+        for _, l in ipairs({ flagList(m.allow), flagList(m.deny), old.allow, old.deny }) do
+          for _, f in ipairs(l) do
+            if not mine[f] then return setStatus("Web: " .. by .. " lacks the right " .. f, true) end
+          end
+        end
+      end
+      setRule(m.who, m.allow, m.deny)
+      setStatus(by .. " changed the rights of " .. toCC(whoLabel(m.who)))
     end
     lockState.t = nil
     return
@@ -2115,6 +2535,33 @@ local function controlLoop()
             local ok, e = pcall(webCommand, m)
             if not ok then setStatus("Web command failed: " .. tostring(e), true) end
             timer = os.startTimer(0.1) -- report the new state quickly
+          elseif type(m) == "table" and m.type == "follow" then
+            setFollow(m)
+          elseif type(m) == "table" and m.type == "sync" then
+            if S.follow then
+              local okc, e = pcall(applySync, m)
+              if not okc then setStatus("Multiroom: " .. tostring(e), true) end
+            end
+          elseif type(m) == "table" and m.type == "syncqueue" and type(m.queue) == "table" then
+            if S.follow then syncQueue(m.queue) end
+          elseif type(m) == "table" and m.type == "groups" and type(m.groups) == "table" then
+            -- group members + server admins for the rights check (kept for offline use)
+            local g, ad = {}, {}
+            for gid, x in pairs(m.groups) do
+              if type(gid) == "string" and gid:match("^%x+$") and type(x) == "table" then
+                local mem = {}
+                for _, n in ipairs(type(x.members) == "table" and x.members or {}) do if nameOk(n) then mem[#mem + 1] = n end end
+                g[gid] = { name = toCC(tostring(x.name or "?")), members = mem }
+              end
+            end
+            for _, n in ipairs(type(m.admins) == "table" and m.admins or {}) do if nameOk(n) then ad[#ad + 1] = n end end
+            if textutils.serialise(g) ~= textutils.serialise(groupCache()) or
+               textutils.serialise(ad) ~= textutils.serialise(settings.get("ytplayer.admins") or {}) then
+              settings.set("ytplayer.groupcache", g)
+              settings.set("ytplayer.admins", ad)
+              settings.save()
+              lockState.t = nil
+            end
           elseif type(m) == "table" and m.type == "login" and type(m.player) == "string" then
             local okc, ok, why = pcall(deliverCode, m.player, tostring(m.code))
             if not okc then ok, why = false, "error: " .. tostring(ok) end
@@ -2166,13 +2613,22 @@ local function canControlHere()
     local okc, list = pcall(det.getPlayersInRange, range)
     if okc and type(list) == "table" then
       for _, n in ipairs(list) do
-        if hasRights(n) then ok = true; break end
+        if can(n, "ingame") then ok = true; break end
       end
     else
-      local names = aclUsers()
-      names[#names + 1] = aclOwner()
+      -- old detectors without getPlayersInRange: ask for every known name
+      local names = { aclOwner() }
+      for _, e in ipairs(aclRules()) do
+        if nameOk(e.who) then names[#names + 1] = e.who
+        elseif e.who:sub(1, 2) == "g:" then
+          local g = groupCache()[e.who:sub(3)]
+          if type(g) == "table" and type(g.members) == "table" then
+            for _, n in ipairs(g.members) do names[#names + 1] = n end
+          end
+        end
+      end
       for _, n in ipairs(names) do
-        if playerNear(det, range, n) then ok = true; break end
+        if can(n, "ingame") and playerNear(det, range, n) then ok = true; break end
       end
     end
     if not ok then why = "far" end
@@ -2216,9 +2672,7 @@ local function mainLoop()
         -- without a Player Detector Ctrl+T still works, so nobody is locked out for good
         if e == "terminate" and why == "nodet" then return end
         local msg = why == "nodet" and "Locked: a Player Detector is needed" or
-          ("Locked: only " .. table.concat((function()
-            local l = aclUsers(); table.insert(l, 1, aclOwner()); return l
-          end)(), ", ") .. " (nearby)")
+          "Locked: only for players with rights (nearby)"
         if S.status ~= toCC(msg) then setStatus(msg, true, 4) end
         e = "locked"
       end
@@ -2303,7 +2757,7 @@ local nativePullEvent = os.pullEvent
 os.pullEvent = os.pullEventRaw
 rescan()
 
-local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop, controlLoop)
+local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop, controlLoop, quietLoop)
 os.pullEvent = nativePullEvent
 restore()
 if not ok and err ~= "Terminated" then printError(err) end
