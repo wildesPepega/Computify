@@ -21,7 +21,10 @@ mod cache;
 mod ccimage;
 mod cctext;
 mod link;
+mod innertube;
 mod linkhop;
+mod lyrics;
+mod playlists;
 mod self_update;
 mod sponsorblock;
 mod video;
@@ -49,6 +52,8 @@ pub struct Config {
     pub ytdlp: String,
     pub ffmpeg: String,
     pub cookies: Option<String>,
+    /// search through YouTube's web API first (fast), yt-dlp as fallback
+    pub fast_search: bool,
     pub ytdlp_args: Vec<String>,
     pub audio_filter: String,
     /// CCYT_YTDLP_DIR: managed yt-dlp onedir install (see ytdlp_update.rs)
@@ -122,6 +127,7 @@ impl Config {
             ytdlp: env("CCYT_YTDLP").unwrap_or_else(|| "yt-dlp".into()),
             ffmpeg,
             cookies: env("CCYT_COOKIES"),
+            fast_search: !matches!(env("CCYT_FAST_SEARCH").as_deref(), Some("0" | "false" | "off")),
             // explicit dir, or bin/yt-dlp-dir when no yt-dlp is configured or on the PATH
             ytdlp_dir: env("CCYT_YTDLP_DIR").or_else(|| {
                 (env("CCYT_YTDLP").is_none() && !usable_ytdlp_in_path()).then(|| "bin/yt-dlp-dir".into())
@@ -172,6 +178,8 @@ pub struct AppState {
     /// active audio/video streams (auto-update waits for 0)
     pub active: Arc<std::sync::atomic::AtomicUsize>,
     pub web: web::Web,
+    pub playlists: playlists::Playlists,
+    pub lyrics: lyrics::Lyrics,
 }
 
 // ------------------------------------------------------------------ Errors --
@@ -214,6 +222,13 @@ fn num<T: std::str::FromStr>(q: &HashMap<String, String>, k: &str, def: T) -> T 
 }
 
 // --------------------------------------------------------------- Handler ---
+
+async fn lyrics(State(s): State<Arc<AppState>>, Query(q): Params, h: HeaderMap) -> Response {
+    if let Err(e) = auth(&s, &q, &h) {
+        return e.into_response();
+    }
+    web::lyrics_for(&s, &q).await
+}
 
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "ok": true, "version": self_update::VERSION }))
@@ -465,6 +480,12 @@ async fn main() {
         sb: sponsorblock::SponsorBlock::new(),
         active: Default::default(),
         web: web::Web::new(cfg.web_file.clone().into(), cfg.trust_proxy, &cfg.admins),
+        playlists: playlists::Playlists::new(
+            std::env::var("CCYT_PLAYLIST_FILE")
+                .map(Into::into)
+                .unwrap_or_else(|_| std::path::Path::new(&cfg.web_file).with_file_name("playlists.json")),
+        ),
+        lyrics: lyrics::Lyrics::new(),
     });
     if cfg.autoupdate {
         self_update::spawn_periodic(cfg.update_repo.clone(), state.active.clone());
@@ -484,6 +505,7 @@ async fn main() {
         .route("/api/video", get(video_stream))
         .route("/api/related", get(related))
         .route("/api/prefetch", get(prefetch))
+        .route("/api/lyrics", get(lyrics))
         .route("/api/control", get(web::control));
     let app = if cfg.web {
         app.route("/", get(web::index))
@@ -494,6 +516,12 @@ async fn main() {
             .route("/api/web/logout", post(web::logout))
             .route("/api/web/state", get(web::state))
             .route("/api/web/computers", get(web::computers))
+            .route("/api/web/events", get(web::events))
+            .route("/api/web/suggest", get(web::suggest))
+            .route("/api/web/history", get(web::history))
+            .route("/api/web/lyrics", get(web::lyrics))
+            .route("/api/web/playlists", get(web::playlists).post(web::playlist_cmd))
+            .route("/api/web/playlist", get(web::playlist))
             .route("/api/web/search", get(web::search))
             .route("/api/web/cmd", post(web::cmd))
             .route("/api/web/groups", get(web::groups).post(web::group_cmd))

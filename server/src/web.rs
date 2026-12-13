@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::cctext::cc_text;
 use crate::{ytdlp, AppState};
@@ -108,7 +108,8 @@ fn rule_text(allow: u8, deny: u8) -> String {
 fn cmd_flag(c: &Value) -> u8 {
     let name = match c["cmd"].as_str().unwrap_or("") {
         "toggle" | "next" | "prev" | "seek" | "jump" => "play",
-        "add" | "remove" | "clear" => "queue",
+        "add" | "remove" | "clear" | "move" | "removemany" => "queue",
+        "alarm" => "settings",
         "volume" => "volume",
         "set" if matches!(c["key"].as_str(), Some("loop" | "shuffle")) => "play",
         "set" => "settings",
@@ -255,6 +256,13 @@ pub struct Web {
     groups: Mutex<HashMap<String, Group>>,
     /// multiroom: follower cid -> leader cid
     links: Mutex<HashMap<String, String>>,
+    /// live updates for open dashboards: (kind, cid). kinds: state, queue, computers, groups;
+    /// cid "*" = every computer
+    events: broadcast::Sender<(&'static str, String)>,
+    /// recently played per computer (newest last)
+    history: Mutex<HashMap<String, std::collections::VecDeque<Value>>>,
+    /// skip votes per computer: (track id, voters)
+    votes: Mutex<HashMap<String, (String, Vec<String>)>>,
     /// server admins (lowercase), CCYT_ADMINS
     admins: Vec<String>,
     /// one save at a time: concurrent saves shared the temp file and failed
@@ -354,6 +362,9 @@ impl Web {
             next_id: AtomicU64::new(1),
             groups: Mutex::new(groups),
             links: Mutex::new(links),
+            events: broadcast::channel(512).0,
+            history: Mutex::new(HashMap::new()),
+            votes: Mutex::new(HashMap::new()),
             admins: admins.iter().filter(|a| valid_player(a)).map(|a| a.to_ascii_lowercase()).collect(),
             save_lock: Mutex::new(()),
             file,
@@ -458,6 +469,10 @@ impl Web {
         for c in self.clients.lock().unwrap().values() {
             let _ = c.tx.send(msg.clone());
         }
+    }
+
+    fn notify(&self, kind: &'static str, cid: &str) {
+        let _ = self.events.send((kind, cid.to_string()));
     }
 
     fn leader_of(&self, cid: &str) -> Option<String> {
@@ -607,6 +622,7 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
         Client { label: label.clone(), conn, tx, state: None, queue: json!([]), acl: None },
     );
     info!("web", "computer \"{label}\" connected");
+    s.web.notify("computers", &cid);
     if s.web.leader_of(&cid).is_some() {
         s.web.send_follow(&cid);
     }
@@ -638,15 +654,39 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
                                     if rules.is_empty() { "-".to_string() } else { rules.join(", ") }
                                 );
                             }
+                            let playing = |x: Option<&Value>| x.and_then(|v| v.get("playing")).and_then(Value::as_bool);
+                            let changed = playing(c.state.as_ref().map(|x| &x.1)) != playing(Some(&v));
+                            // history: every track that starts playing
+                            if let (Some(tid), Some(true)) = (v.get("track").and_then(Value::as_str), playing(Some(&v))) {
+                                let mut hist = s.web.history.lock().unwrap();
+                                let h = hist.entry(cid.clone()).or_default();
+                                if h.back().and_then(|e| e["id"].as_str()) != Some(tid) {
+                                    let entry = c.queue.as_array().and_then(|q| q.iter().find(|t| t["id"].as_str() == Some(tid)));
+                                    if let Some(e) = entry {
+                                        let mut e = e.clone();
+                                        e["t"] = json!(now_unix());
+                                        h.push_back(e);
+                                        if h.len() > 100 {
+                                            h.pop_front();
+                                        }
+                                        s.web.notify("history", &cid);
+                                    }
+                                }
+                            }
                             c.acl = Some(acl);
                             c.state = Some((Instant::now(), v));
+                            if changed {
+                                s.web.notify("computers", &cid);
+                            }
                         }
+                        s.web.notify("state", &cid);
                         s.web.relay(&cid, &s.web.followers(&cid), false);
                     }
                     Some("queue") => {
                         if let Some(c) = s.web.clients.lock().unwrap().get_mut(&cid) {
                             c.queue = v.get("queue").cloned().unwrap_or(json!([]));
                         }
+                        s.web.notify("queue", &cid);
                         s.web.relay(&cid, &s.web.followers(&cid), true);
                     }
                     Some("fwd") => {
@@ -662,7 +702,39 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
                         c["sync"] = json!(true);
                         s.web.send_to(&leader, c);
                     }
+                    Some("playlists") => {
+                        // in-game playlist menu: what this computer's owner and groups may see
+                        let acl = s.web.clients.lock().unwrap().get(&cid).and_then(|c| c.acl.clone()).unwrap_or_default();
+                        let groups = s.web.groups();
+                        let in_rules = |g: &str| acl.rules.iter().any(|r| r.who.strip_prefix("g:") == Some(g));
+                        let mut list: Vec<Value> = s
+                            .playlists
+                            .map
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|(_, p)| {
+                                p.share == "public"
+                                    || acl.owner.as_deref().is_some_and(|o| p.is_owner(o))
+                                    || p.share.strip_prefix("g:").is_some_and(|g| in_rules(g) && groups.contains_key(g))
+                            })
+                            .map(|(id, p)| json!({"id": id, "name": if p.fav { format!("{} (Favorites)", p.owner) } else { p.name.clone() }, "count": p.tracks.len()}))
+                            .collect();
+                        list.sort_by_key(|p| p["name"].as_str().unwrap_or("").to_lowercase());
+                        list.truncate(60);
+                        s.web.send_to(&cid, json!({"type": "playlists", "list": list}));
+                    }
+                    Some("playlist") => {
+                        let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+                        let msg = s.playlists.map.lock().unwrap().get(id).map(|p| {
+                            let tracks: Vec<Value> = p.tracks.iter().take(500).map(crate::playlists::PTrack::json).collect();
+                            json!({"type": "playlist", "id": id, "name": p.name, "tracks": tracks, "req": v.get("req")})
+                        });
+                        let msg = msg.unwrap_or_else(|| json!({"type": "playlist", "id": id, "error": "playlist not found", "req": v.get("req")}));
+                        s.web.send_to(&cid, msg);
+                    }
                     Some("unfollow") => {
+                        s.web.notify("state", "*");
                         if s.web.links.lock().unwrap().remove(&cid).is_some() {
                             s.web.save();
                             info!("web", "\"{label}\" plays alone again (multiroom)");
@@ -699,6 +771,8 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: S
     };
     if gone {
         s.web.relay(&cid, &s.web.followers(&cid), false);
+        s.web.notify("computers", &cid);
+        s.web.notify("state", &cid);
     }
     info!("web", "computer \"{label}\" disconnected");
 }
@@ -831,24 +905,123 @@ pub async fn logout(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
 
 // ------------------------------------------------------------- session ------
 
-/// Online computers this session may control.
+impl Web {
+    /// Online computers this session may control.
+    fn computers_json(&self, sess: &Session) -> Value {
+        let groups = self.groups();
+        let admin = self.is_admin(&sess.player);
+        let clients = self.clients.lock().unwrap();
+        let mut list: Vec<Value> = clients
+            .iter()
+            .filter_map(|(cid, c)| {
+                let (role, _) = access(sess, cid, c, &groups, admin)?;
+                let playing = c.state.as_ref().and_then(|(_, v)| v.get("playing")).and_then(Value::as_bool) == Some(true);
+                Some(json!({"cid": cid, "label": c.label, "role": role, "playing": playing}))
+            })
+            .collect();
+        list.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
+        json!({"player": sess.player, "computers": list})
+    }
+
+    /// Player state, rights and multiroom of a computer (with or without its queue).
+    fn state_json(&self, sess: &Session, cid: &str, with_queue: bool) -> Result<Value, (StatusCode, &'static str)> {
+        let groups = self.groups();
+        let admin = self.is_admin(&sess.player);
+        let leader = self.leader_of(cid);
+        let follower_ids = self.followers(cid);
+        let clients = self.clients.lock().unwrap();
+        let Some(c) = clients.get(cid) else {
+            return Ok(json!({"player": sess.player, "cid": cid, "online": false}));
+        };
+        let Some((role, flags)) = access(sess, cid, c, &groups, admin) else {
+            return Err((StatusCode::FORBIDDEN, "you have no rights on this computer"));
+        };
+        let mut st = c.state.as_ref().map(|(t, v)| {
+            let mut v = v.clone();
+            // move the position forward by the age of the report
+            if v.get("playing").and_then(Value::as_bool) == Some(true) {
+                if let Some(p) = v.get("pos").and_then(Value::as_f64) {
+                    v["pos"] = json!(p + t.elapsed().as_secs_f64());
+                }
+            }
+            v
+        });
+        if let (Some(v), true) = (st.as_mut(), with_queue) {
+            v["queue"] = c.queue.clone();
+        }
+        let acl = c.acl.clone().unwrap_or_default();
+        let rules: Vec<Value> = acl
+            .rules
+            .iter()
+            .map(|r| {
+                let label = who_label(&r.who, &groups);
+                let color = r.who.strip_prefix("g:").and_then(|g| groups.get(g)).map(|g| g.color.clone());
+                json!({"who": r.who, "label": label, "color": color, "allow": flag_names(r.allow), "deny": flag_names(r.deny)})
+            })
+            .collect();
+        let follow = leader.as_ref().map(|l| {
+            json!({"cid": l, "label": clients.get(l).map(|x| x.label.clone()), "online": clients.contains_key(l)})
+        });
+        let followers: Vec<Value> = follower_ids
+            .iter()
+            .map(|f| json!({"cid": f, "label": clients.get(f).map(|x| x.label.clone()), "online": clients.contains_key(f)}))
+            .collect();
+        let track = c.state.as_ref().and_then(|(_, v)| v.get("track")).and_then(Value::as_str).unwrap_or("");
+        let need = c.state.as_ref().and_then(|(_, v)| v.get("skipvotes")).and_then(Value::as_u64).unwrap_or(2);
+        let votes = match self.votes.lock().unwrap().get(cid) {
+            Some((t, list)) if t == track => {
+                json!({"count": list.len(), "need": need, "mine": list.iter().any(|p| p.eq_ignore_ascii_case(&sess.player))})
+            }
+            _ => json!({"count": 0, "need": need, "mine": false}),
+        };
+        Ok(json!({
+            "player": sess.player, "cid": cid, "label": c.label, "online": true, "role": role,
+            "flags": flag_names(flags), "owner": acl.owner, "rules": rules, "state": st,
+            "follow": follow, "followers": followers, "votes": votes,
+        }))
+    }
+
+    fn queue_json(&self, sess: &Session, cid: &str) -> Option<Value> {
+        let groups = self.groups();
+        let admin = self.is_admin(&sess.player);
+        let clients = self.clients.lock().unwrap();
+        let c = clients.get(cid)?;
+        access(sess, cid, c, &groups, admin)?;
+        Some(json!({"cid": cid, "queue": c.queue}))
+    }
+
+    fn history_json(&self, sess: &Session, cid: &str) -> Option<Value> {
+        let groups = self.groups();
+        let admin = self.is_admin(&sess.player);
+        {
+            let clients = self.clients.lock().unwrap();
+            access(sess, cid, clients.get(cid)?, &groups, admin)?;
+        }
+        let list: Vec<Value> = self.history.lock().unwrap().get(cid).map(|h| h.iter().rev().cloned().collect()).unwrap_or_default();
+        Some(json!({"cid": cid, "history": list}))
+    }
+
+    /// All groups (everyone signed in may see them, to use them in rules).
+    fn groups_json(&self, sess: &Session) -> Value {
+        let admin = self.is_admin(&sess.player);
+        let mut list: Vec<Value> = self
+            .groups()
+            .into_iter()
+            .map(|(id, g)| {
+                let edit = admin || g.owner.eq_ignore_ascii_case(&sess.player);
+                json!({"id": id, "name": g.name, "color": g.color, "owner": g.owner, "members": g.members, "edit": edit})
+            })
+            .collect();
+        list.sort_by_key(|g| g["name"].as_str().unwrap_or("").to_lowercase());
+        json!({"groups": list, "admin": admin, "colors": COLORS})
+    }
+}
+
 pub async fn computers(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
     let Some(sess) = s.web.session(&h) else {
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
-    let groups = s.web.groups();
-    let admin = s.web.is_admin(&sess.player);
-    let clients = s.web.clients.lock().unwrap();
-    let mut list: Vec<Value> = clients
-        .iter()
-        .filter_map(|(cid, c)| {
-            let (role, _) = access(&sess, cid, c, &groups, admin)?;
-            let playing = c.state.as_ref().and_then(|(_, v)| v.get("playing")).and_then(Value::as_bool) == Some(true);
-            Some(json!({"cid": cid, "label": c.label, "role": role, "playing": playing}))
-        })
-        .collect();
-    list.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
-    Json(json!({"player": sess.player, "computers": list})).into_response()
+    Json(s.web.computers_json(&sess)).into_response()
 }
 
 /// The computer a request is about: ?cid= / "cid" if given, else the one the code came from.
@@ -865,54 +1038,396 @@ pub async fn state(
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
     let cid = pick_cid(&sess, q.get("cid").map(String::as_str));
-    let groups = s.web.groups();
-    let admin = s.web.is_admin(&sess.player);
-    let clients = s.web.clients.lock().unwrap();
-    let Some(c) = clients.get(&cid) else {
-        return Json(json!({"player": sess.player, "cid": cid, "online": false})).into_response();
+    match s.web.state_json(&sess, &cid, true) {
+        Ok(v) => Json(v).into_response(),
+        Err((code, msg)) => err(code, msg),
+    }
+}
+
+/// Live updates (Server-Sent Events) for one computer: events "computers", "state" (without
+/// queue), "queue", "groups"; each carries the same JSON as the matching GET endpoint.
+pub async fn events(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::collections::VecDeque;
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
-    let Some((role, flags)) = access(&sess, &cid, c, &groups, admin) else {
-        return err(StatusCode::FORBIDDEN, "you have no rights on this computer");
-    };
-    let mut st = c.state.as_ref().map(|(t, v)| {
-        let mut v = v.clone();
-        // move the position forward by the age of the report
-        if v.get("playing").and_then(Value::as_bool) == Some(true) {
-            if let Some(p) = v.get("pos").and_then(Value::as_f64) {
-                v["pos"] = json!(p + t.elapsed().as_secs_f64());
+    let cid = pick_cid(&sess, q.get("cid").map(String::as_str));
+    let rx = s.web.events.subscribe();
+    let all: Vec<&'static str> = vec!["computers", "state", "queue", "groups", "playlists", "history"];
+    struct St {
+        s: Arc<AppState>,
+        h: HeaderMap,
+        cid: String,
+        rx: broadcast::Receiver<(&'static str, String)>,
+        pending: VecDeque<&'static str>,
+    }
+    let st = St { s, h, cid, rx, pending: all.into_iter().collect() };
+    let stream = futures_util::stream::unfold(st, |mut st| async move {
+        loop {
+            if let Some(kind) = st.pending.pop_front() {
+                // the session may have been signed out meanwhile
+                let sess = st.s.web.session(&st.h)?;
+                let data = match kind {
+                    "computers" => Some(st.s.web.computers_json(&sess)),
+                    "playlists" => Some(playlists_json(&st.s, &sess)),
+                    "history" => st.s.web.history_json(&sess, &st.cid),
+                    "groups" => Some(st.s.web.groups_json(&sess)),
+                    "queue" => st.s.web.queue_json(&sess, &st.cid),
+                    _ => match st.s.web.state_json(&sess, &st.cid, false) {
+                        Ok(v) => Some(v),
+                        Err((_, msg)) => Some(json!({"error": msg})),
+                    },
+                };
+                let Some(data) = data else { continue };
+                let ev = Event::default().event(kind).data(data.to_string());
+                return Some((Ok::<_, std::convert::Infallible>(ev), st));
+            }
+            match st.rx.recv().await {
+                Ok((kind, c)) => {
+                    let mine = c == "*" || c == st.cid || matches!(kind, "computers" | "groups" | "playlists");
+                    if mine && !st.pending.contains(&kind) {
+                        st.pending.push_back(kind);
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    st.pending = ["computers", "state", "queue", "groups", "playlists", "history"].into_iter().collect();
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
-        v
     });
-    if let Some(v) = st.as_mut() {
-        v["queue"] = c.queue.clone();
+    let mut r = Sse::new(stream).keep_alive(KeepAlive::default()).into_response();
+    // reverse proxies (nginx) must not buffer the stream
+    r.headers_mut().insert("x-accel-buffering", axum::http::HeaderValue::from_static("no"));
+    r.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("no-cache"));
+    r
+}
+
+pub async fn history(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    let cid = pick_cid(&sess, q.get("cid").map(String::as_str));
+    match s.web.history_json(&sess, &cid) {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::FORBIDDEN, "you have no rights on this computer"),
     }
-    let acl = c.acl.clone().unwrap_or_default();
-    let rules: Vec<Value> = acl
-        .rules
+}
+
+/// Lyrics of a track: ?id=&title=&author=&dur=
+pub async fn lyrics(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
+    if s.web.session(&h).is_none() {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    }
+    lyrics_for(&s, &q).await
+}
+
+pub async fn lyrics_for(s: &AppState, q: &HashMap<String, String>) -> Response {
+    let Some(id) = q.get("id").filter(|i| ytdlp::valid_id(i)) else {
+        return err(StatusCode::BAD_REQUEST, "missing id");
+    };
+    let text = |k: &str| q.get(k).map(|v| v.chars().take(200).collect::<String>()).unwrap_or_default();
+    let dur = q.get("dur").and_then(|d| d.parse::<f64>().ok()).filter(|d| d.is_finite() && *d > 0.0);
+    Json(s.lyrics.get(id, &text("title"), &text("author"), dur).await).into_response()
+}
+
+/// Skip vote: anyone with access to the computer; at `skipvotes` votes (computer setting,
+/// default 2) the track is skipped.
+fn vote_cmd(s: &AppState, sess: &Session, body: &Value) -> Response {
+    let cid = pick_cid(sess, body.get("cid").and_then(Value::as_str));
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
+    let (track, need, label) = {
+        let clients = s.web.clients.lock().unwrap();
+        let Some(c) = clients.get(&cid) else {
+            return err(StatusCode::SERVICE_UNAVAILABLE, "the player computer is offline");
+        };
+        if access(sess, &cid, c, &groups, admin).is_none() {
+            return err(StatusCode::FORBIDDEN, "you have no rights on this computer");
+        }
+        let st = c.state.as_ref().map(|x| &x.1);
+        let Some(track) = st.and_then(|v| v.get("track")).and_then(Value::as_str).map(String::from) else {
+            return err(StatusCode::CONFLICT, "nothing is playing");
+        };
+        (track, st.and_then(|v| v.get("skipvotes")).and_then(Value::as_u64).unwrap_or(2).clamp(1, 20) as usize, c.label.clone())
+    };
+    let (count, skip) = {
+        let mut votes = s.web.votes.lock().unwrap();
+        let e = votes.entry(cid.clone()).or_insert_with(|| (track.clone(), Vec::new()));
+        if e.0 != track {
+            *e = (track.clone(), Vec::new());
+        }
+        if !e.1.iter().any(|p| p.eq_ignore_ascii_case(&sess.player)) {
+            e.1.push(sess.player.clone());
+        }
+        let n = e.1.len();
+        if n >= need {
+            e.1.clear();
+        }
+        (n, n >= need)
+    };
+    info!("web", "{} votes to skip {} on \"{label}\" ({count}/{need})", sess.player, s.yt.title(&track));
+    if skip {
+        good!("web", "\"{label}\": vote passed, skipping {}", s.yt.title(&track));
+        s.web.send_to(&cid, json!({"type": "cmd", "cmd": "next", "by": "vote", "vote": true}));
+    }
+    s.web.notify("state", &cid);
+    Json(json!({"ok": true, "count": count, "need": need, "skipped": skip})).into_response()
+}
+
+// ---------------------------------------------------------- playlists ------
+
+fn pl_visible(p: &crate::playlists::Playlist, player: &str, groups: &HashMap<String, Group>, admin: bool) -> bool {
+    admin
+        || p.is_owner(player)
+        || p.share == "public"
+        || p.share.strip_prefix("g:").and_then(|g| groups.get(g)).is_some_and(|g| g.has(player))
+}
+
+fn pl_can_edit(p: &crate::playlists::Playlist, player: &str, groups: &HashMap<String, Group>, admin: bool) -> bool {
+    admin || p.is_owner(player) || p.share.strip_prefix("g:").and_then(|g| groups.get(g)).is_some_and(|g| g.has(player))
+}
+
+fn playlists_json(s: &AppState, sess: &Session) -> Value {
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
+    let map = s.playlists.map.lock().unwrap();
+    let mut list: Vec<Value> = map
         .iter()
-        .map(|r| {
-            let label = who_label(&r.who, &groups);
-            let color = r.who.strip_prefix("g:").and_then(|g| groups.get(g)).map(|g| g.color.clone());
-            json!({"who": r.who, "label": label, "color": color, "allow": flag_names(r.allow), "deny": flag_names(r.deny)})
+        .filter(|(_, p)| pl_visible(p, &sess.player, &groups, admin))
+        .filter(|(_, p)| !p.fav || p.is_owner(&sess.player)) // others' favorites only by link
+        .map(|(id, p)| {
+            let mut v = p.summary(id);
+            v["edit"] = json!(pl_can_edit(p, &sess.player, &groups, admin));
+            v["mine"] = json!(p.is_owner(&sess.player));
+            v
         })
         .collect();
-    let leader = s.web.leader_of(&cid);
-    let follow = leader.as_ref().map(|l| {
-        json!({"cid": l, "label": clients.get(l).map(|x| x.label.clone()), "online": clients.contains_key(l)})
-    });
-    let followers: Vec<Value> = s
-        .web
-        .followers(&cid)
-        .iter()
-        .map(|f| json!({"cid": f, "label": clients.get(f).map(|x| x.label.clone()), "online": clients.contains_key(f)}))
-        .collect();
-    Json(json!({
-        "player": sess.player, "cid": cid, "label": c.label, "online": true, "role": role,
-        "flags": flag_names(flags), "owner": acl.owner, "rules": rules, "state": st,
-        "follow": follow, "followers": followers,
-    }))
-    .into_response()
+    list.sort_by_key(|p| (!p["fav"].as_bool().unwrap_or(false), p["name"].as_str().unwrap_or("").to_lowercase()));
+    let favs: Vec<&str> = map
+        .values()
+        .find(|p| p.fav && p.is_owner(&sess.player))
+        .map(|p| p.tracks.iter().map(|t| t.id.as_str()).collect())
+        .unwrap_or_default();
+    json!({"playlists": list, "favs": favs})
+}
+
+pub async fn playlists(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    Json(playlists_json(&s, &sess)).into_response()
+}
+
+pub async fn playlist(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
+    let id = q.get("id").cloned().unwrap_or_default();
+    let map = s.playlists.map.lock().unwrap();
+    let Some(p) = map.get(&id).filter(|p| pl_visible(p, &sess.player, &groups, admin)) else {
+        return err(StatusCode::NOT_FOUND, "no such playlist");
+    };
+    let mut v = p.summary(&id);
+    v["edit"] = json!(pl_can_edit(p, &sess.player, &groups, admin));
+    v["mine"] = json!(p.is_owner(&sess.player) || admin);
+    v["tracks"] = json!(p.tracks.iter().map(crate::playlists::PTrack::json).collect::<Vec<_>>());
+    Json(v).into_response()
+}
+
+/// create {name, tracks?, share?} | rename {id, name} | delete {id} | share {id, share}
+/// | add {id, tracks} | remove {id, items: [{index, id}]} (0-based) | move {id, from, to}
+/// | fav {track} (toggles the track in the player's Favorites)
+pub async fn playlist_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b): Json<Value>) -> Response {
+    use crate::playlists::{move_item, now_unix as pnow, PTrack, Playlist, MAX_ALL, MAX_OWN, MAX_TRACKS};
+    if !csrf_ok(&h) {
+        return err(StatusCode::FORBIDDEN, "missing X-CCYT-Web header");
+    }
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
+    let action = b.get("action").and_then(Value::as_str).unwrap_or("");
+    let name = || -> Option<String> {
+        let n: String = cc_text(b.get("name")?.as_str()?).trim().chars().take(60).collect();
+        (!n.is_empty()).then_some(n)
+    };
+    let tracks = || -> Vec<PTrack> {
+        b.get("tracks").and_then(Value::as_array).map(|a| a.iter().filter_map(PTrack::from_value).collect()).unwrap_or_default()
+    };
+    let share_ok = |sh: &str| -> bool {
+        sh == "private" || sh == "public" || sh.strip_prefix("g:").and_then(|g| groups.get(g)).is_some_and(|g| admin || g.has(&sess.player))
+    };
+    let mut answer = json!({"ok": true});
+    let log;
+    {
+        let mut map = s.playlists.map.lock().unwrap();
+        let own = map.values().filter(|p| p.is_owner(&sess.player)).count();
+        match action {
+            "create" | "fav" if map.len() >= MAX_ALL || own >= MAX_OWN => {
+                return err(StatusCode::TOO_MANY_REQUESTS, "too many playlists");
+            }
+            "create" => {
+                let Some(n) = name() else { return err(StatusCode::BAD_REQUEST, "invalid name") };
+                let share = b.get("share").and_then(Value::as_str).filter(|x| share_ok(x)).unwrap_or("private").to_string();
+                let id: String = random_bytes(8).iter().map(|b| format!("{b:02x}")).collect();
+                let mut t = tracks();
+                t.truncate(MAX_TRACKS);
+                log = format!("created the playlist \"{n}\" ({} tracks)", t.len());
+                map.insert(id.clone(), Playlist { name: n, owner: sess.player.clone(), share, fav: false, tracks: t, updated: pnow() });
+                answer["id"] = json!(id);
+            }
+            "fav" => {
+                let Some(t) = b.get("track").and_then(PTrack::from_value) else {
+                    return err(StatusCode::BAD_REQUEST, "invalid track");
+                };
+                let id = match map.iter().find(|(_, p)| p.fav && p.is_owner(&sess.player)) {
+                    Some((id, _)) => id.clone(),
+                    None => {
+                        let id: String = random_bytes(8).iter().map(|b| format!("{b:02x}")).collect();
+                        let p = Playlist { name: "Favorites".into(), owner: sess.player.clone(), share: "private".into(), fav: true, tracks: Vec::new(), updated: pnow() };
+                        map.insert(id.clone(), p);
+                        id
+                    }
+                };
+                let p = map.get_mut(&id).unwrap();
+                let on = match p.tracks.iter().position(|x| x.id == t.id) {
+                    Some(i) => {
+                        p.tracks.remove(i);
+                        false
+                    }
+                    None if p.tracks.len() >= MAX_TRACKS => return err(StatusCode::TOO_MANY_REQUESTS, "your favorites are full"),
+                    None => {
+                        p.tracks.insert(0, t.clone());
+                        true
+                    }
+                };
+                p.updated = pnow();
+                log = format!("{} \"{}\" {} favorites", if on { "added" } else { "removed" }, crate::log::short(&t.title, 50), if on { "to" } else { "from" });
+                answer["fav"] = json!(on);
+            }
+            _ => {
+                let id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let Some(p) = map.get_mut(&id).filter(|p| pl_visible(p, &sess.player, &groups, admin)) else {
+                    return err(StatusCode::NOT_FOUND, "no such playlist");
+                };
+                let boss = admin || p.is_owner(&sess.player);
+                let edit = pl_can_edit(p, &sess.player, &groups, admin);
+                match action {
+                    "rename" | "delete" | "share" if !boss => {
+                        return err(StatusCode::FORBIDDEN, "only the owner can do that");
+                    }
+                    "add" | "remove" | "move" if !edit => {
+                        return err(StatusCode::FORBIDDEN, "you may not change this playlist");
+                    }
+                    "rename" => {
+                        let Some(n) = name() else { return err(StatusCode::BAD_REQUEST, "invalid name") };
+                        log = format!("renamed \"{}\" to \"{n}\"", p.name);
+                        p.name = n;
+                    }
+                    "share" => {
+                        let Some(sh) = b.get("share").and_then(Value::as_str).filter(|x| share_ok(x)) else {
+                            return err(StatusCode::BAD_REQUEST, "invalid sharing");
+                        };
+                        log = format!("shared \"{}\": {sh}", p.name);
+                        p.share = sh.to_string();
+                    }
+                    "delete" => {
+                        log = format!("deleted the playlist \"{}\"", p.name);
+                        map.remove(&id);
+                    }
+                    "add" => {
+                        let t = tracks();
+                        let room = MAX_TRACKS.saturating_sub(p.tracks.len());
+                        if room == 0 || t.is_empty() {
+                            return err(StatusCode::BAD_REQUEST, if room == 0 { "the playlist is full" } else { "no tracks" });
+                        }
+                        let n = t.len().min(room);
+                        p.tracks.extend(t.into_iter().take(room));
+                        log = format!("added {n} track(s) to \"{}\"", p.name);
+                        answer["added"] = json!(n);
+                    }
+                    "remove" => {
+                        let mut idx: Vec<usize> = b
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| {
+                                        let i = x.get("index")?.as_u64()? as usize;
+                                        let tid = x.get("id")?.as_str()?;
+                                        (p.tracks.get(i).map(|t| t.id.as_str()) == Some(tid)).then_some(i)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        idx.sort_unstable();
+                        idx.dedup();
+                        for i in idx.iter().rev() {
+                            p.tracks.remove(*i);
+                        }
+                        log = format!("removed {} track(s) from \"{}\"", idx.len(), p.name);
+                    }
+                    "move" => {
+                        let (Some(from), Some(to)) = (b.get("from").and_then(Value::as_u64), b.get("to").and_then(Value::as_u64)) else {
+                            return err(StatusCode::BAD_REQUEST, "from and to needed");
+                        };
+                        if !move_item(&mut p.tracks, from as usize, to as usize) {
+                            return err(StatusCode::BAD_REQUEST, "invalid position");
+                        }
+                        log = format!("reordered \"{}\"", p.name);
+                    }
+                    _ => return err(StatusCode::BAD_REQUEST, "invalid playlist command"),
+                }
+                if let Some(p) = map.get_mut(&id) {
+                    p.updated = pnow();
+                }
+            }
+        }
+    }
+    s.playlists.save();
+    s.web.notify("playlists", "*");
+    info!("web", "{} {log}", sess.player);
+    Json(answer).into_response()
+}
+
+/// Search suggestions while typing.
+pub async fn suggest(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+    h: HeaderMap,
+) -> Response {
+    if s.web.session(&h).is_none() {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    }
+    let query: String = q.get("q").map(|v| v.trim().chars().take(100).collect()).unwrap_or_default();
+    if query.is_empty() || query.contains("://") {
+        return Json(json!({"suggestions": []})).into_response();
+    }
+    match s.yt.suggest(&query).await {
+        Ok(list) => Json(json!({"suggestions": list})).into_response(),
+        Err(_) => Json(json!({"suggestions": []})).into_response(),
+    }
 }
 
 pub async fn search(
@@ -974,6 +1489,39 @@ fn sanitize_cmd(v: &Value) -> Option<Value> {
         "seek" => json!({ "cmd": cmd, "pos": num("pos")?.max(0.0) }),
         "volume" => json!({ "cmd": cmd, "value": num("value")?.clamp(0.0, 3.0) }),
         "jump" | "remove" => json!({ "cmd": cmd, "index": num("index")? as u64, "id": id()? }),
+        "move" => json!({ "cmd": cmd, "from": num("from")?.max(1.0) as u64, "to": num("to")?.max(1.0) as u64, "id": id()? }),
+        "removemany" => {
+            let items: Vec<Value> = v
+                .get("items")?
+                .as_array()?
+                .iter()
+                .take(500)
+                .filter_map(|x| {
+                    let i = x.get("index")?.as_f64().filter(|i| i.is_finite() && *i >= 1.0)? as u64;
+                    let id = x.get("id")?.as_str().filter(|i| ytdlp::valid_id(i))?;
+                    Some(json!({"index": i, "id": id}))
+                })
+                .collect();
+            if items.is_empty() {
+                return None;
+            }
+            json!({ "cmd": cmd, "items": items })
+        }
+        "alarm" => match v.get("action")?.as_str()? {
+            "add" => {
+                let time = v.get("time")?.as_str().map(str::trim).filter(|t| valid_window(&format!("{t}-00:00")))?;
+                let days: String = v.get("days")?.as_str()?.chars().filter(|c| ('1'..='7').contains(c)).collect();
+                if days.is_empty() {
+                    return None;
+                }
+                let pl = v.get("playlist")?.as_str().filter(|p| p.len() == 16 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
+                let name: String = cc_text(v.get("name").and_then(Value::as_str).unwrap_or("")).chars().take(40).collect();
+                let vol = v.get("volume").and_then(Value::as_f64).filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 3.0));
+                json!({ "cmd": cmd, "action": "add", "time": time, "days": days, "playlist": pl, "name": name, "volume": vol })
+            }
+            "remove" => json!({ "cmd": cmd, "action": "remove", "index": num("index")?.max(1.0) as u64 }),
+            _ => return None,
+        },
         "set" => {
             let key = v.get("key")?.as_str()?;
             let val = v.get("value")?;
@@ -986,6 +1534,8 @@ fn sanitize_cmd(v: &Value) -> Option<Value> {
                     json!({ "cmd": cmd, "key": key, "value": val.as_bool()? })
                 }
                 "crossfade" => json!({ "cmd": cmd, "key": key, "value": val.as_f64()?.clamp(0.0, 12.0).round() }),
+                "skipvotes" => json!({ "cmd": cmd, "key": key, "value": val.as_f64()?.clamp(1.0, 20.0).round() }),
+                "lyrics" => json!({ "cmd": cmd, "key": key, "value": val.as_bool()? }),
                 "idlestop" => json!({ "cmd": cmd, "key": key, "value": val.as_f64()?.clamp(0.0, 240.0).round() }),
                 "quietvol" => json!({ "cmd": cmd, "key": key, "value": (val.as_f64()?.clamp(0.0, 1.0) * 100.0).round() / 100.0 }),
                 "quietmode" => {
@@ -1036,8 +1586,10 @@ pub async fn cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(body): Json<
     let Some(sess) = s.web.session(&h) else {
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
-    if body.get("cmd").and_then(Value::as_str) == Some("follow") {
-        return follow_cmd(&s, &sess, &body);
+    match body.get("cmd").and_then(Value::as_str) {
+        Some("follow") => return follow_cmd(&s, &sess, &body),
+        Some("vote") => return vote_cmd(&s, &sess, &body),
+        _ => {}
     }
     let Some(mut c) = sanitize_cmd(&body) else {
         return err(StatusCode::BAD_REQUEST, "invalid command");
@@ -1145,6 +1697,7 @@ fn follow_cmd(s: &AppState, sess: &Session, body: &Value) -> Response {
     }
     s.web.save();
     s.web.send_follow(&cid);
+    s.web.notify("state", "*");
     match llabel {
         Some(l) => good!("web", "{}: \"{flabel}\" plays along with \"{l}\" (multiroom)", sess.player),
         None => info!("web", "{}: \"{flabel}\" plays alone (multiroom)", sess.player),
@@ -1154,23 +1707,11 @@ fn follow_cmd(s: &AppState, sess: &Session, body: &Value) -> Response {
 
 // ------------------------------------------------------------- groups ------
 
-/// All groups (everyone signed in may see them, to use them in rules).
 pub async fn groups(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
     let Some(sess) = s.web.session(&h) else {
         return err(StatusCode::UNAUTHORIZED, "not signed in");
     };
-    let admin = s.web.is_admin(&sess.player);
-    let mut list: Vec<Value> = s
-        .web
-        .groups()
-        .into_iter()
-        .map(|(id, g)| {
-            let edit = admin || g.owner.eq_ignore_ascii_case(&sess.player);
-            json!({"id": id, "name": g.name, "color": g.color, "owner": g.owner, "members": g.members, "edit": edit})
-        })
-        .collect();
-    list.sort_by_key(|g| g["name"].as_str().unwrap_or("").to_lowercase());
-    Json(json!({"groups": list, "admin": admin, "colors": COLORS})).into_response()
+    Json(s.web.groups_json(&sess)).into_response()
 }
 
 const MAX_GROUPS: usize = 200;
@@ -1270,6 +1811,9 @@ pub async fn group_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b): Js
     }
     s.web.save();
     s.web.push_groups();
+    s.web.notify("groups", "*");
+    s.web.notify("computers", "*");
+    s.web.notify("state", "*");
     good!("web", "{} {log}", sess.player);
     Json(json!({"ok": true})).into_response()
 }

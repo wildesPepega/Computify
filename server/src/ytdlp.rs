@@ -49,6 +49,7 @@ pub struct StreamInfo {
 pub struct YtDlp {
     cfg: Config,
     linkhop: Linkhop,
+    innertube: crate::innertube::InnerTube,
     /// video id -> title, for readable log lines
     titles: Mutex<HashMap<String, String>>,
     /// "a:<id>" / "v:<id>" -> (valid until, info)
@@ -127,6 +128,7 @@ impl YtDlp {
     pub fn new(cfg: Config) -> Self {
         Self {
             linkhop: Linkhop::new(cfg.linkhop.clone(), cfg.linkhop_key.clone()),
+            innertube: crate::innertube::InnerTube::new(),
             titles: Mutex::new(HashMap::new()),
             cfg,
             stream_cache: Mutex::new(HashMap::new()),
@@ -190,9 +192,39 @@ impl YtDlp {
     }
 
     pub async fn search(&self, q: &str, limit: usize) -> Result<Vec<Track>> {
+        if self.cfg.fast_search {
+            match self.innertube.search(q, limit.clamp(1, 50)).await {
+                Ok(t) if !t.is_empty() => return Ok(t),
+                Ok(_) => {}
+                Err(e) => warn!("search", "fast search failed ({e}), using yt-dlp"),
+            }
+        }
         let query = format!("ytsearch{}:{}", limit.clamp(1, 50), q);
         let v = self.run_json(&["--flat-playlist", "--", &query]).await?;
         Ok(entries(&v))
+    }
+
+    /// Search suggestions while typing (cached for 10 minutes).
+    pub async fn suggest(&self, q: &str) -> Result<Vec<String>> {
+        let key = format!("suggest|{}", q.to_lowercase());
+        if let Some((t, r)) = self.resolve_cache.lock().unwrap().get(&key) {
+            if t.elapsed() < Duration::from_secs(600) {
+                return Ok(r.results.iter().map(|x| x.title.clone()).collect());
+            }
+        }
+        let list = self.innertube.suggest(q).await?;
+        let r = Resolved {
+            kind: "suggest",
+            results: list.iter().map(|s| Track { id: String::new(), title: s.clone(), author: String::new(), duration: None, start: None }).collect(),
+            start_index: None,
+            more: None,
+        };
+        let mut c = self.resolve_cache.lock().unwrap();
+        if c.len() > 2000 {
+            c.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(600));
+        }
+        c.insert(key, (Instant::now(), r));
+        Ok(list)
     }
 
     /// Metadata of a single video.

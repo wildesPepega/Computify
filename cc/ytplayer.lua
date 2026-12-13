@@ -39,6 +39,9 @@ settings.define("ytplayer.idlerange", { description = "Player Detector range for
 settings.define("ytplayer.quiet", { description = "Quiet hours, e.g. 22:00-07:00 (server time, empty = off)", type = "string", default = "" })
 settings.define("ytplayer.quietmode", { description = "During quiet hours: pause | limit (volume capped at quietvol)", type = "string", default = "pause" })
 settings.define("ytplayer.quietvol", { description = "Volume cap during quiet hours with quietmode=limit (0..1)", type = "number", default = 0.3 })
+settings.define("ytplayer.lyrics", { description = "Show synced lyrics on big screens (lrclib.net)", type = "boolean", default = true })
+settings.define("ytplayer.skipvotes", { description = "Web votes needed to skip a track", type = "number", default = 2 })
+settings.define("ytplayer.alarms", { description = "Alarms (set in the web dashboard)", type = "table", default = {} })
 settings.define("ytplayer.autoplay", { description = "Continue with related tracks when the queue ends", type = "boolean", default = true })
 settings.define("ytplayer.autoupdate", { description = "Update this program from the server on start", type = "boolean", default = true })
 settings.define("ytplayer.speakers", { description = "Stereo roles, e.g. speaker_0=left,speaker_1=right (ytplayer setup)", type = "string", default = "" })
@@ -416,6 +419,7 @@ local lockState = { t = nil, ok = true, why = nil } -- cached result of the righ
 
 local function dirty()
   needRedraw = true
+  S.webDirty = true -- report changes to the dashboard at once
   os.queueEvent("ytp_redraw")
 end
 
@@ -1052,6 +1056,18 @@ end
 local function onTrackStarted()
   local track = S.queue[S.idx]
   if not track then return end
+  local big = false
+  for _, d in ipairs(displays) do if d.layout and d.layout.lyric then big = true end end
+  if big and settings.get("ytplayer.lyrics") ~= false and not (S.lyrics and S.lyrics.id == track.id) then
+    S.lyrics = { id = track.id }
+    addJob(function()
+      local ok, res = pcall(api, "/api/lyrics", { id = track.id, title = track.title, author = track.author, dur = track.duration or S.dur })
+      if ok and type(res) == "table" and type(res.synced) == "table" and S.lyrics and S.lyrics.id == track.id then
+        S.lyrics.lines = res.synced
+        dirty()
+      end
+    end)
+  end
   if S.autoplay and not S.follow and S.loop == "off" and S.idx == #S.queue and not track.relatedDone then
     track.relatedDone = true
     addJob(function()
@@ -1109,7 +1125,23 @@ end
 
 local function quietLoop()
   local lastSeen = os.epoch("utc")
+  local fired = {}
   while true do
+    -- alarms: start a playlist at a time of day (days 1 = Monday .. 7 = Sunday)
+    local al = settings.get("ytplayer.alarms")
+    if type(al) == "table" and #al > 0 and S.controlWs then
+      local t = os.date("*t")
+      local hm = string.format("%02d:%02d", t.hour, t.min)
+      local wd = tostring((t.wday + 5) % 7 + 1)
+      for i, a in ipairs(al) do
+        local key = t.yday .. "|" .. hm .. "|" .. i
+        if type(a) == "table" and a.time == hm and tostring(a.days or ""):find(wd, 1, true) and not fired[key] then
+          fired[key] = true
+          pcall(S.controlWs.send, textutils.serialiseJSON({ type = "playlist", id = a.playlist,
+            req = { alarm = true, volume = a.volume, name = a.name or "" } }))
+        end
+      end
+    end
     local inside, untilT = quietWindow()
     local mode = settings.get("ytplayer.quietmode") == "limit" and "limit" or "pause"
     local pause = inside and mode == "pause" and untilT or nil
@@ -1254,6 +1286,7 @@ local function computeLayout(w, h, role, canArt, showList)
     L.art = { x = math.floor((w - cW) / 2) + 1, y = y, w = cW, h = cH }
     y = y + cH + 1
     L.info = { x = bx, y = y, w = bw, h = 2, left = true }
+    L.lyric = { x = bx, y = y + 2, w = bw, h = 1 }
     L.progress = { x = bx, y = y + 3, w = bw, h = 2 }
     L.bigControls = { x = bx, y = y + 6, w = bw, h = 3 * k, k = k }
     L.options = { x = bx, y = y + 7 + 3 * k, w = bw, h = 1 }
@@ -1596,6 +1629,26 @@ local function drawInfo(d, r)
   title, sub = trunc(title, r.w), trunc(sub, r.w)
   put(t, r.left and r.x or centerX(r, #title), r.y, title, FG, BG)
   put(t, r.left and r.x or centerX(r, #sub), r.y + 1, sub, DIM, BG)
+end
+
+-- current line of the synced lyrics (S.lyrics, loaded when a track starts)
+local function currentLyric()
+  local track, ly = S.queue[S.idx], S.lyrics
+  if not track or not ly or ly.id ~= track.id or not ly.lines then return nil, 0 end
+  local pos, idx = curPos() + 0.3, 0
+  for i, l in ipairs(ly.lines) do
+    if l[1] <= pos then idx = i else break end
+  end
+  local l = ly.lines[idx]
+  return l and l[2] or nil, idx
+end
+
+local function drawLyric(d, r)
+  local text, idx = currentLyric()
+  d.lyricIdx = idx
+  if not text or text == "" then return end
+  text = trunc("\14 " .. text, r.w)
+  put(d.win, r.x, r.y, text, ACC, BG)
 end
 
 local function drawProgress(d, r, noHit)
@@ -1971,11 +2024,65 @@ local function drawOSK(d)
 end
 
 -- Options overlay ("..." button): every setting, also on screens too small for all buttons
-local function drawMenu(d)
+-- a list of {label, value, fn} rows with a header; pages when it does not fit
+local function drawRows(d, title, items, onClose)
   local t, w, h = d.win, d.w, d.h
   fill(t, { x = 1, y = 1, w = w, h = h }, BG)
   put(t, 1, 1, (" "):rep(w), FG, PANEL)
-  put(t, 2, 1, "Options", ACC, PANEL)
+  put(t, 2, 1, trunc(title, w - 12), ACC, PANEL)
+  put(t, w - 2, 1, " x ", FG, ACC)
+  hit(d, w - 2, 1, 3, 1, function() onClose(); dirty() end)
+  local avail = h - 2
+  local rowH = clamp(math.floor(avail / math.max(1, #items)), 1, 3)
+  local per = math.max(1, math.floor(avail / rowH))
+  local pages = math.max(1, math.ceil(#items / per))
+  d.menuPage = clamp(d.menuPage or 1, 1, pages)
+  if pages > 1 then
+    local pg = "<" .. d.menuPage .. "/" .. pages .. ">"
+    local px = w - 4 - #pg
+    put(t, px, 1, pg, FG, PANEL)
+    hit(d, px, 1, 2, 1, function() d.menuPage = d.menuPage > 1 and d.menuPage - 1 or pages; dirty() end)
+    hit(d, px + #pg - 2, 1, 2, 1, function() d.menuPage = d.menuPage < pages and d.menuPage + 1 or 1; dirty() end)
+  end
+  local y = 3
+  for i = (d.menuPage - 1) * per + 1, math.min(#items, d.menuPage * per) do
+    local it = items[i]
+    local bg = (i % 2 == 0) and PANEL or "f"
+    if it[1] == "Close" or it[1] == "Back" then bg = ACC end
+    for j = 0, rowH - 1 do put(t, 1, y + j, (" "):rep(w), FG, bg) end
+    local my = y + math.floor((rowH - 1) / 2)
+    put(t, 2, my, trunc(it[1], w - 2), FG, bg)
+    if it[2] ~= "" then
+      local v = trunc(it[2], math.max(0, w - #it[1] - 4))
+      put(t, w - #v, my, v, (it[2] == "on" and ACC ~= bg) and ACC or FG, bg)
+    end
+    local fn = it[3]
+    hit(d, 1, y, w, rowH, function(x) fn(x); dirty() end)
+    y = y + rowH
+  end
+end
+
+local function drawPlaylistMenu(d)
+  local items = {}
+  if not S.playlists then
+    items[1] = { S.webOnline and "Loading..." or "Web dashboard not connected", "", function() end }
+  elseif #S.playlists == 0 then
+    items[1] = { "No playlists yet: make them in the dashboard", "", function() end }
+  end
+  for _, p in ipairs(S.playlists or {}) do
+    items[#items + 1] = { toCC(tostring(p.name)), tostring(p.count or ""), function()
+      if S.controlWs then pcall(S.controlWs.send, textutils.serialiseJSON({ type = "playlist", id = p.id })) end
+      setStatus("Loading " .. toCC(tostring(p.name)) .. "...")
+      d.menu, d.menuPage = nil, nil
+    end }
+  end
+  items[#items + 1] = { "Back", "", function() d.menu, d.menuPage = true, nil end }
+  drawRows(d, "Playlists (tap to play)", items, function() d.menu, d.menuPage = nil, nil end)
+end
+
+local function drawMenu(d)
+  if d.menu == "playlists" then return drawPlaylistMenu(d) end
+  local w = d.w
   local onoff = function(v) return v and "on" or "off" end
   local roles = parseSpeakerRoles()
   local stereo = "mono"
@@ -1992,6 +2099,11 @@ local function drawMenu(d)
     { "Video frame rate", fpsSetting() .. " fps", cycleFps },
     { "Spatial sound (3D)", onoff(S.spatial), toggleSpatial },
     { "SponsorBlock", onoff(S.sponsorblock), toggleSB },
+    { "Playlists", "", function()
+        S.playlists = nil
+        if S.controlWs then pcall(S.controlWs.send, textutils.serialiseJSON({ type = "playlists" })) end
+        d.menu, d.menuPage = "playlists", nil
+      end },
     { "Autoplay", onoff(S.autoplay), toggleAutoplay },
     { "Multiroom", S.follow and ("with " .. S.follow.label .. (S.follow.online and "" or " (offline)")) or "off", function()
         if S.follow and S.controlWs then
@@ -2028,26 +2140,14 @@ local function drawMenu(d)
           setStatus("Web dashboard not connected", true)
         end
       end },
+    { "Lyrics (big screens)", onoff(settings.get("ytplayer.lyrics") ~= false), function()
+        settings.set("ytplayer.lyrics", settings.get("ytplayer.lyrics") == false)
+        settings.save()
+      end },
     { "Version", VERSION, function() end },
-    { "Close", "", function() d.menu = nil; dirty() end },
+    { "Close", "", function() d.menu, d.menuPage = nil, nil; dirty() end },
   }
-  local rowH = clamp(math.floor((h - 2) / #items), 1, 3)
-  local y = 3
-  for i, it in ipairs(items) do
-    if y + rowH - 1 > h then break end
-    local bg = (i % 2 == 0) and PANEL or "f"
-    if it[1] == "Close" then bg = ACC end
-    for j = 0, rowH - 1 do put(t, 1, y + j, (" "):rep(w), FG, bg) end
-    local my = y + math.floor((rowH - 1) / 2)
-    put(t, 2, my, trunc(it[1], w - 2), FG, bg)
-    if it[2] ~= "" then
-      local v = trunc(it[2], math.max(0, w - #it[1] - 4))
-      put(t, w - #v, my, v, (it[2] == "on" and ACC ~= bg) and ACC or FG, bg)
-    end
-    local fn = it[3]
-    hit(d, 1, y, w, rowH, function(x) fn(x); if it[1] ~= "Close" then dirty() end end)
-    y = y + rowH
-  end
+  drawRows(d, "Options", items, function() d.menu, d.menuPage = nil, nil end)
 end
 
 local function renderDisplay(d)
@@ -2066,6 +2166,7 @@ local function renderDisplay(d)
     if L.header then drawHeader(d, L.header) end
     if L.art then drawArt(d, L.art) end
     if L.info then drawInfo(d, L.info) end
+    if L.lyric then drawLyric(d, L.lyric) end
     if L.progress then drawProgress(d, L.progress) end
     if L.controls then drawControls(d, L.controls) end
     if L.bigControls then drawBigControls(d, L.bigControls) end
@@ -2113,6 +2214,12 @@ local function tickDisplay(d)
     for y = r.y, r.y + r.h - 1 do put(d.win, r.x, y, (" "):rep(r.w), FG, BG) end
     drawProgress(d, r, true)
     flushRows(d, r.y, r.y + r.h - 1)
+  end
+  local ly = L.lyric
+  if ly and select(2, currentLyric()) ~= d.lyricIdx then
+    put(d.win, ly.x, ly.y, (" "):rep(ly.w), FG, BG)
+    drawLyric(d, ly)
+    flushRows(d, ly.y, ly.y)
   end
 end
 
@@ -2318,6 +2425,8 @@ local function webState()
     crossfade = crossfadeSecs(), idlestop = tonumber(settings.get("ytplayer.idlestop")) or 0,
     quiet = settings.get("ytplayer.quiet") or "", quietmode = settings.get("ytplayer.quietmode") or "pause",
     quietvol = tonumber(settings.get("ytplayer.quietvol")) or 0.3, quietnow = (S.quietPause or S.quietCap) and true or false,
+    skipvotes = tonumber(settings.get("ytplayer.skipvotes")) or 2, lyrics = settings.get("ytplayer.lyrics") ~= false,
+    alarms = (function() local a = settings.get("ytplayer.alarms"); return type(a) == "table" and a or {} end)(),
   })
 end
 
@@ -2329,7 +2438,8 @@ local function webQueue()
   return textutils.serialiseJSON({ type = "queue", queue = q })
 end
 
-local SETTING_KEYS = { crossfade = "number", idlestop = "number", quiet = "string", quietmode = "string", quietvol = "number" }
+local SETTING_KEYS = { crossfade = "number", idlestop = "number", quiet = "string", quietmode = "string", quietvol = "number",
+  skipvotes = "number", lyrics = "boolean" }
 local function setFlag(key, value)
   if SETTING_KEYS[key] then
     if type(value) ~= SETTING_KEYS[key] then return end
@@ -2438,7 +2548,8 @@ end
 -- right needed for a web command
 local CMD_FLAG = {
   toggle = "play", next = "play", prev = "play", seek = "play", jump = "play",
-  add = "queue", remove = "queue", clear = "queue", volume = "volume",
+  add = "queue", remove = "queue", clear = "queue", move = "queue", removemany = "queue",
+  volume = "volume", alarm = "settings",
 }
 local function cmdFlag(m)
   if m.cmd == "set" then return (m.key == "loop" or m.key == "shuffle") and "play" or "settings" end
@@ -2457,8 +2568,9 @@ local function webCommand(m)
     return
   end
   local flag = cmdFlag(m)
-  -- m.sync: sent on by the server from a computer that plays along with this one
-  if not m.sync and (not flag or not can(m.by, flag)) then
+  -- m.sync: sent on by the server from a computer that plays along with this one;
+  -- m.vote: the server counted enough skip votes
+  if not m.sync and not (m.vote and c == "next") and (not flag or not can(m.by, flag)) then
     return setStatus("Web: " .. by .. " may not do that here", true)
   end
   if S.follow and (flag == "play" or flag == "queue") and c ~= "set" then
@@ -2497,6 +2609,41 @@ local function webCommand(m)
   elseif c == "seek" and tonumber(m.pos) then seek(tonumber(m.pos))
   elseif c == "volume" and tonumber(m.value) then setVolume(tonumber(m.value))
   elseif c == "set" then setFlag(m.key, m.value)
+  elseif c == "move" and tonumber(m.from) and tonumber(m.to) then
+    local from, to = tonumber(m.from), clamp(tonumber(m.to), 1, #S.queue)
+    if S.queue[from] and S.queue[from].id == m.id and from ~= to then
+      local t = table.remove(S.queue, from)
+      table.insert(S.queue, to, t)
+      if S.idx == from then S.idx = to
+      elseif from < S.idx and to >= S.idx then S.idx = S.idx - 1
+      elseif from > S.idx and to <= S.idx then S.idx = S.idx + 1 end
+      S.plan = nil
+      dirty()
+    end
+    return
+  elseif c == "removemany" and type(m.items) == "table" then
+    local list = {}
+    for _, it in ipairs(m.items) do
+      local i = tonumber(it.index)
+      if i and S.queue[i] and S.queue[i].id == it.id then list[#list + 1] = i end
+    end
+    table.sort(list, function(a, b) return a > b end)
+    local last
+    for _, i in ipairs(list) do if i ~= last then removeAt(i); last = i end end
+    setStatus(by .. " removed " .. #list .. " track(s)")
+    return
+  elseif c == "alarm" then
+    local al = settings.get("ytplayer.alarms")
+    al = type(al) == "table" and al or {}
+    if m.action == "add" and #al < 10 then
+      al[#al + 1] = { time = m.time, days = m.days, playlist = m.playlist, name = m.name, volume = tonumber(m.volume) }
+    elseif m.action == "remove" and tonumber(m.index) then
+      table.remove(al, tonumber(m.index))
+    end
+    settings.set("ytplayer.alarms", al)
+    settings.save()
+    dirty()
+    return
   elseif (c == "jump" or c == "remove") and tonumber(m.index) then
     local i = tonumber(m.index)
     if S.queue[i] and S.queue[i].id == m.id then -- the queue may have changed meanwhile
@@ -2534,14 +2681,36 @@ local function controlLoop()
       S.controlWs, S.webOnline = ws, true
       local lastState, lastSent, lastQueue = nil, 0, nil
       local timer = os.startTimer(0)
+      local quick, lastQuick = nil, 0
       while true do
         local ev = { os.pullEvent() }
+        -- something changed: report it within 50 ms (at most 5 times a second)
+        if S.webDirty and not quick then
+          S.webDirty = false
+          quick = os.startTimer(math.max(0.05, 0.2 - (os.epoch("utc") - lastQuick) / 1000))
+        end
         if ev[1] == "websocket_message" and ev[2] == url then
           local m = textutils.unserialiseJSON(ev[3])
           if type(m) == "table" and m.type == "cmd" then
             local ok, e = pcall(webCommand, m)
             if not ok then setStatus("Web command failed: " .. tostring(e), true) end
             timer = os.startTimer(0.1) -- report the new state quickly
+          elseif type(m) == "table" and m.type == "playlists" and type(m.list) == "table" then
+            S.playlists = m.list
+            dirty()
+          elseif type(m) == "table" and m.type == "playlist" then
+            if m.error or type(m.tracks) ~= "table" then
+              setStatus("Playlist: " .. tostring(m.error or "?"), true)
+            else
+              local list = cleanTracks(m.tracks)
+              if type(m.req) == "table" and m.req.alarm then
+                if tonumber(m.req.volume) then setVolume(tonumber(m.req.volume)) end
+                setStatus("Alarm: " .. toCC(tostring(m.req.name ~= "" and m.req.name or m.name or "")), false, 30)
+              else
+                setStatus("Playlist: " .. toCC(tostring(m.name or "")) .. " (" .. #list .. ")")
+              end
+              addTracks(list, true)
+            end
           elseif type(m) == "table" and m.type == "follow" then
             setFollow(m)
           elseif type(m) == "table" and m.type == "sync" then
@@ -2581,8 +2750,8 @@ local function controlLoop()
           end
         elseif ev[1] == "websocket_closed" and ev[2] == url then
           break
-        elseif ev[1] == "timer" and ev[2] == timer then
-          timer = os.startTimer(1)
+        elseif ev[1] == "timer" and (ev[2] == timer or ev[2] == quick) then
+          if ev[2] == timer then timer = os.startTimer(1) else quick, lastQuick = nil, os.epoch("utc") end
           local q = webQueue()
           local st = webState()
           local now = os.epoch("utc")

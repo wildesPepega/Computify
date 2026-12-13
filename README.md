@@ -43,13 +43,24 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Crossfade** (default 4 s, menu, dashboard or `set ytplayer.crossfade 0..12`): the server mixes the end of a track into the start of the next one in the same stream (equal-power fade), so there is no gap and no reconnect. At the end of the queue the track fades out.
 
-**Quiet hours and auto-stop** (dashboard *Playback* card or settings): `ytplayer.quiet` (e.g. `22:00-07:00`, server clock) pauses the music or, with `ytplayer.quietmode limit`, caps the volume at `ytplayer.quietvol`. `ytplayer.idlestop` pauses after that many minutes without anyone within `ytplayer.idlerange` blocks of the Player Detector.
+**Quiet hours and auto-stop** (dashboard *Settings* page or settings): `ytplayer.quiet` (e.g. `22:00-07:00`, server clock) pauses the music or, with `ytplayer.quietmode limit`, caps the volume at `ytplayer.quietvol`. `ytplayer.idlestop` pauses after that many minutes without anyone within `ytplayer.idlerange` blocks of the Player Detector.
 
-**Multiroom.** In the dashboard (*Playback* card, *Multiroom*) a computer can play along with another one: same queue, same track, same position, within a few tenths of a second (the computers share the Minecraft server's clock and re-sync when they drift more than 0.4 s). Controls on the following computer, in-game or in the dashboard, act on the leading one; volume, quiet hours and auto-stop stay per room. You need the *settings* right on the follower and the *play* right on the leader. In-game: options menu, *Multiroom*, to play alone again. `CCYT_LINKHOP` sets another linkhop instance (`0` = off), `CCYT_LINKHOP_KEY` an API key.
+**Multiroom.** In the dashboard (*Settings* page, *Multiroom*) a computer can play along with another one: same queue, same track, same position, within a few tenths of a second (the computers share the Minecraft server's clock and re-sync when they drift more than 0.4 s). Controls on the following computer, in-game or in the dashboard, act on the leading one; volume, quiet hours and auto-stop stay per room. You need the *settings* right on the follower and the *play* right on the leader. In-game: options menu, *Multiroom*, to play alone again. `CCYT_LINKHOP` sets another linkhop instance (`0` = off), `CCYT_LINKHOP_KEY` an API key.
 
 ## Web dashboard
 
-Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser: now playing, progress/seek, volume, all toggles, search, links/playlists and the queue. With several player computers, pick one at the top right; the list shows every online computer you may control.
+Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. The layout is like Spotify: on the left your computers, the pages and your playlists; at the bottom a player bar with cover, controls, progress, volume and a heart for Favorites. On phones the left side becomes a menu and the pages move to a bar at the bottom. The list of computers shows every online computer you may control.
+
+- **Live:** the page gets every change at once (Server-Sent Events). The computers report changes immediately, and a click shows its result before the computer confirms it (if the computer refuses, the page goes back).
+- **Now playing:** big cover, synced **lyrics** (from [lrclib.net](https://lrclib.net); click a line to jump there) and what comes next.
+- **Search:** suggestions while you type. Searches go straight to YouTube's own search API (well under a second); if that fails, yt-dlp is used (`CCYT_FAST_SEARCH=0` always uses yt-dlp). Links show their tracks with *Play all*, *Add all to queue* and *Save as playlist*.
+- **Queue:** drag a cover to reorder, tick tracks to remove or save several at once, click a track to play it.
+- **Playlists** are stored on the server (`playlists.json` next to `web.json`, or `CCYT_PLAYLIST_FILE`). Create them, import a YouTube/Spotify/Deezer playlist or album link, save the queue, add tracks with the ⋮ menu, reorder by dragging. Play or append them on any computer, also in-game (options menu, *Playlists*). A playlist is private, public (everyone signed in may play it) or shared with a group (its members may also edit it). The heart puts a track into your own *Favorites*.
+- **History:** the last 100 tracks of each computer (kept until the server restarts).
+- **Skip votes:** players without the *play* right can vote to skip; at `skipvotes` votes (default 2, *Settings*) the track is skipped.
+- **Alarms** (*Settings*): play a playlist at a time on chosen weekdays (Minecraft server clock), optionally with its own volume. Up to 10 per computer.
+- **Lyrics on big monitors:** the big now-playing layout shows the current line under the title (`ytplayer.lyrics`, on by default). Only title, artist and duration of the track are sent to lrclib.net.
+- Keys: space = play/pause, `/` = search.
 
 **Sign-in without passwords** (needs [Advanced Peripherals](https://www.curseforge.com/minecraft/mc-mods/advanced-peripherals)):
 
@@ -63,15 +74,15 @@ Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser: now playing, pro
 | Right | Allows |
 |---|---|
 | `play` | play/pause, skip, seek, repeat, shuffle, jump in the queue |
-| `queue` | add, remove and clear tracks |
+| `queue` | add, remove, reorder and clear tracks |
 | `volume` | change the volume |
-| `settings` | autoplay, video, SponsorBlock, crossfade, quiet hours, multiroom |
+| `settings` | autoplay, video, SponsorBlock, crossfade, quiet hours, alarms, skip votes, multiroom |
 | `ingame` | use the monitors and keyboard (lock, see below) |
 | `manage` | change the rules (only rights you have yourself) |
 
 Rules are applied in this order: everyone, then all groups the player is in, then the player's own rule, denies before allows. Example: everyone may `play`, the group *DJs* may also `queue`, and Eve is a DJ but has `queue` denied. Presets for new rules: *Listener* (play, volume), *DJ* (+ queue, in-game), *Trusted* (+ settings), *Admin* (+ manage). A player with no right at all gets no login code from that computer and does not see it in the dashboard.
 
-- **Groups** are made in the dashboard (*Groups* card): name, colour and members. Any signed-in player can create groups; only the creator (and admins) can change them. A group does nothing until a computer's rules list it, then it works on every such computer. The server sends the member lists to the computers, so the in-game lock knows them too.
+- **Groups** are made in the dashboard (*Rights & groups* page): name, colour and members. Any signed-in player can create groups; only the creator (and admins) can change them. A group does nothing until a computer's rules list it, then it works on every such computer. The server sends the member lists to the computers, so the in-game lock knows them too.
 - **Admins:** `CCYT_ADMINS=Steve,Alex` gives these players every right on every computer and every group.
 - Unclaimed computer (no owner, no rules): everyone can use it in-game. In the dashboard only players whose code came from this computer can control it, and they can **claim** it.
 - On the computer: `ytplayer owner <name>`, `ytplayer allow <name|@group|everyone> [listener|dj|trusted|admin]` (default *trusted*), `ytplayer deny <name|@group|everyone>` (removes the rule), `ytplayer rights`. `ytplayer webtest <name>` shows what a player may do. Users of v1.6 become rules with *trusted*.
@@ -103,6 +114,7 @@ Variables:
 | `CCYT_AUDIO_FILTER` | Custom ffmpeg filter chain, for experts only. |
 | `CCYT_VERSION` | Release to install: `latest` or a tag such as `v1.0.0`. |
 | `CCYT_ADMINS` | Minecraft names (comma separated) with every right on every computer and group in the dashboard. |
+| `CCYT_FAST_SEARCH` | `0` sends searches to yt-dlp instead of YouTube's search API (default on, falls back to yt-dlp by itself). |
 | `CCYT_LINKHOP` | linkhop instance for Spotify/Deezer/Tidal/Apple Music/SoundCloud links (default `https://linkhop.paul.wtf`, `0` = off). `CCYT_LINKHOP_KEY`: optional API key. |
 | `BUILD_FROM_SOURCE` | `1` compiles with cargo instead of downloading the binary. Needs about 1.5 GB of RAM. |
 
@@ -130,7 +142,10 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/thumb?id=..&w=..&h=..&fixed=f:111111,0:f0f0f0&fit=contain\|cover&dither=0.85` | Cover for `w`×`h` text cells: `{palette:[16], rows:[[text,fg,bg]]}`. `text` is base32-encoded, character = `128 + tonumber(c, 32)`. |
 | `WS /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..` | Pull protocol: the server first sends `{"type":"meta",...,"skips":[[a,b]]}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128): `ch=1` mono, `ch=2` left then right, `ch=3` left, right, mono (each `chunk` bytes). `sb` lists SponsorBlock categories; those segments are cut out and listed in `skips`. At the end the server sends `{"type":"eof"}`. Crossfade: `&xfade=4&next=<id>`; the client may change the next track any time with the text `{"next":"<id>"}`. When the stream continues with the next track the server sends `{"type":"next","id":..,"duration":..,"skips":[..]}` right before the first mixed block. |
 | `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `k / fps` seconds of video after `start`, with the same `skips` cut out as in the audio. |
+| `GET /api/lyrics?id=..&title=..&author=..&dur=..` | Lyrics from lrclib.net: `{"synced":[[seconds,line]]\|null,"plain":..}` (cached 1 h). |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
+
+The dashboard uses `/api/web/*` with its session cookie: `events?cid=` (Server-Sent Events `computers`, `state`, `queue`, `groups`, `playlists`, `history`, each with the same JSON as the matching GET), `computers`, `state`, `history`, `search`, `suggest`, `lyrics`, `playlists` (GET list, POST `create`/`rename`/`delete`/`share`/`add`/`remove`/`move`/`fav`), `playlist?id=`, `groups`, `cmd`. Commands for `cmd`: `toggle`, `next`, `prev`, `seek`, `jump`, `volume`, `add` (`mode` `now`/`next`/`queue`), `remove`, `removemany`, `move`, `clear`, `set`, `alarm`, `follow`, `vote`, `perm`. Computers ask the control socket for `{"type":"playlists"}` and `{"type":"playlist","id":..}`.
 
 If a token is set, every `/api` call needs `?key=<token>` or the `X-CCYT-Key` header.
 
