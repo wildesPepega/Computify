@@ -524,6 +524,7 @@ async fn main() {
             .route("/api/web/playlist", get(web::playlist))
             .route("/api/web/search", get(web::search))
             .route("/api/web/cmd", post(web::cmd))
+            .route("/api/web/computer", post(web::computer))
             .route("/api/web/groups", get(web::groups).post(web::group_cmd))
     } else {
         app

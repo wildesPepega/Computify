@@ -54,13 +54,26 @@ pub const APP_JS: &str = include_str!("../web/app.js");
 pub const APP_CSS: &str = include_str!("../web/app.css");
 
 struct Client {
+    /// the name shown in the dashboard: set there, or the label the computer reports
     label: String,
+    icon: String,
+    /// the label the computer itself reports (os.getComputerLabel)
+    reported: String,
     conn: u64,
     tx: mpsc::UnboundedSender<String>,
     state: Option<(Instant, Value)>,
     queue: Value,
     /// owner + rules as reported by the computer (None until its first state)
     acl: Option<Acl>,
+}
+
+/// icons a computer can get in the dashboard
+pub const PC_ICONS: [&str; 12] = ["speaker", "tv", "home", "bed", "kitchen", "music", "party", "work", "tree", "castle", "boat", "pickaxe"];
+
+/// A computer name set in the dashboard: CC-safe, at most 32 characters; "" = use the label of the computer.
+fn clean_pc_name(s: &str) -> Option<String> {
+    let n = cc_text(s).trim().to_string();
+    (n.chars().count() <= 32).then_some(n)
 }
 
 pub const FLAGS: [&str; 6] = ["play", "queue", "volume", "settings", "ingame", "manage"];
@@ -256,6 +269,8 @@ pub struct Web {
     groups: Mutex<HashMap<String, Group>>,
     /// multiroom: follower cid -> leader cid
     links: Mutex<HashMap<String, String>>,
+    /// set in the dashboard: cid -> (name, icon); an empty name keeps the computer's own label
+    names: Mutex<HashMap<String, (String, String)>>,
     /// live updates for open dashboards: (kind, cid). kinds: state, queue, computers, groups;
     /// cid "*" = every computer
     events: broadcast::Sender<(&'static str, String)>,
@@ -306,6 +321,7 @@ impl Web {
         let mut sessions = HashMap::new();
         let mut groups = HashMap::new();
         let mut links = HashMap::new();
+        let mut names = HashMap::new();
         if let Ok(txt) = std::fs::read_to_string(&file) {
             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                 if let Some(m) = v.get("secrets").and_then(Value::as_object) {
@@ -336,6 +352,15 @@ impl Web {
                         }
                     }
                 }
+                if let Some(m) = v.get("computers").and_then(Value::as_object) {
+                    for (cid, c) in m {
+                        let name = c.get("name").and_then(Value::as_str).and_then(clean_pc_name).unwrap_or_default();
+                        let icon = c.get("icon").and_then(Value::as_str).filter(|i| PC_ICONS.contains(i)).unwrap_or("speaker");
+                        if valid_cid(cid) {
+                            names.insert(cid.clone(), (name, icon.to_string()));
+                        }
+                    }
+                }
                 let now = now_unix();
                 if let Some(m) = v.get("sessions").and_then(Value::as_object) {
                     for (k, s) in m {
@@ -362,6 +387,7 @@ impl Web {
             next_id: AtomicU64::new(1),
             groups: Mutex::new(groups),
             links: Mutex::new(links),
+            names: Mutex::new(names),
             events: broadcast::channel(512).0,
             history: Mutex::new(HashMap::new()),
             votes: Mutex::new(HashMap::new()),
@@ -390,7 +416,15 @@ impl Web {
             .map(|(k, g)| (k.clone(), json!({"name": g.name, "color": g.color, "owner": g.owner, "members": g.members})))
             .collect();
         let links = self.links.lock().unwrap().clone();
-        let body = json!({ "secrets": secrets, "sessions": sessions, "groups": groups, "links": links }).to_string();
+        let names: serde_json::Map<String, Value> = self
+            .names
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, (n, i))| (k.clone(), json!({"name": n, "icon": i})))
+            .collect();
+        let body =
+            json!({ "secrets": secrets, "sessions": sessions, "groups": groups, "links": links, "computers": names }).to_string();
         let tmp = self.file.with_extension("tmp");
         let ok = std::fs::write(&tmp, body).and_then(|_| {
             #[cfg(unix)]
@@ -623,13 +657,14 @@ pub async fn control(
     ws.max_message_size(1 << 20).on_upgrade(move |sock| control_loop(sock, s, cid, label))
 }
 
-async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, label: String) {
+async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, reported: String) {
     let conn = s.web.next_id.fetch_add(1, Ordering::SeqCst);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let _ = tx.send(s.web.groups_msg());
+    let (label, icon) = s.web.display_name(&cid, &reported);
     s.web.clients.lock().unwrap().insert(
         cid.clone(),
-        Client { label: label.clone(), conn, tx, state: None, queue: json!([]), acl: None },
+        Client { label: label.clone(), icon, reported: reported.clone(), conn, tx, state: None, queue: json!([]), acl: None },
     );
     info!("web", "computer \"{label}\" connected");
     s.web.notify("computers", &cid);
@@ -917,6 +952,14 @@ pub async fn logout(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
 // ------------------------------------------------------------- session ------
 
 impl Web {
+    /// Name and icon of a computer: the ones set in the dashboard, else its own label.
+    fn display_name(&self, cid: &str, reported: &str) -> (String, String) {
+        match self.names.lock().unwrap().get(cid) {
+            Some((n, i)) => (if n.is_empty() { reported.to_string() } else { n.clone() }, i.clone()),
+            None => (reported.to_string(), "speaker".to_string()),
+        }
+    }
+
     /// Online computers this session may control.
     fn computers_json(&self, sess: &Session) -> Value {
         let groups = self.groups();
@@ -927,7 +970,7 @@ impl Web {
             .filter_map(|(cid, c)| {
                 let (role, _) = access(sess, cid, c, &groups, admin)?;
                 let playing = c.state.as_ref().and_then(|(_, v)| v.get("playing")).and_then(Value::as_bool) == Some(true);
-                Some(json!({"cid": cid, "label": c.label, "role": role, "playing": playing}))
+                Some(json!({"cid": cid, "label": c.label, "icon": c.icon, "role": role, "playing": playing}))
             })
             .collect();
         list.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
@@ -986,7 +1029,7 @@ impl Web {
             _ => json!({"count": 0, "need": need, "mine": false}),
         };
         Ok(json!({
-            "player": sess.player, "cid": cid, "label": c.label, "online": true, "role": role,
+            "player": sess.player, "cid": cid, "label": c.label, "icon": c.icon, "online": true, "role": role,
             "flags": flag_names(flags), "owner": acl.owner, "rules": rules, "state": st,
             "follow": follow, "followers": followers, "votes": votes,
         }))
@@ -1716,6 +1759,63 @@ fn follow_cmd(s: &AppState, sess: &Session, body: &Value) -> Response {
     Json(json!({"ok": true})).into_response()
 }
 
+// ------------------------------------------------------------ computers ----
+
+/// Name and icon of a computer, set in the dashboard: {cid, name?, icon?}. Needs the settings right.
+pub async fn computer(State(s): State<Arc<AppState>>, h: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !csrf_ok(&h) {
+        return err(StatusCode::FORBIDDEN, "missing X-CCYT-Web header");
+    }
+    let Some(sess) = s.web.session(&h) else {
+        return err(StatusCode::UNAUTHORIZED, "not signed in");
+    };
+    let name = match body.get("name") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_str().and_then(clean_pc_name) {
+            Some(n) => Some(n),
+            None => return err(StatusCode::BAD_REQUEST, "the name may have at most 32 characters"),
+        },
+    };
+    let icon = match body.get("icon") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_str().filter(|i| PC_ICONS.contains(i)) {
+            Some(i) => Some(i.to_string()),
+            None => return err(StatusCode::BAD_REQUEST, "unknown icon"),
+        },
+    };
+    let cid = pick_cid(&sess, body.get("cid").and_then(Value::as_str));
+    let groups = s.web.groups();
+    let admin = s.web.is_admin(&sess.player);
+    let (old, new) = {
+        let mut clients = s.web.clients.lock().unwrap();
+        let Some(c) = clients.get_mut(&cid) else {
+            return err(StatusCode::SERVICE_UNAVAILABLE, "the player computer is offline");
+        };
+        if access(&sess, &cid, c, &groups, admin).is_none_or(|(_, f)| f & flag_bit("settings").unwrap() == 0) {
+            return err(StatusCode::FORBIDDEN, "you need the settings right on this computer");
+        }
+        let mut names = s.web.names.lock().unwrap();
+        let e = names.entry(cid.clone()).or_insert_with(|| (String::new(), c.icon.clone()));
+        if let Some(n) = name {
+            e.0 = n;
+        }
+        if let Some(i) = icon {
+            e.1 = i;
+        }
+        let old = c.label.clone();
+        c.label = if e.0.is_empty() { c.reported.clone() } else { e.0.clone() };
+        c.icon = e.1.clone();
+        (old, c.label.clone())
+    };
+    s.web.save();
+    s.web.notify("computers", &cid);
+    s.web.notify("state", "*");
+    if old != new {
+        info!("web", "{} renamed \"{old}\" to \"{new}\"", sess.player);
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
 // ------------------------------------------------------------- groups ------
 
 pub async fn groups(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
@@ -1878,6 +1978,14 @@ mod tests {
     }
 
     #[test]
+    fn computer_names() {
+        assert_eq!(clean_pc_name("  Keller "), Some("Keller".to_string()));
+        assert_eq!(clean_pc_name(""), Some(String::new()));
+        assert_eq!(clean_pc_name(&"x".repeat(33)), None);
+        assert!(PC_ICONS.contains(&"castle") && !PC_ICONS.contains(&"evil"));
+    }
+
+    #[test]
     fn empty_lua_tables_become_lists() {
         let mut v = json!({"type": "queue", "queue": {}});
         fix_lua_lists(&mut v);
@@ -1911,7 +2019,7 @@ mod tests {
     #[test]
     fn rights() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut c = Client { label: "x".into(), conn: 1, tx, state: None, queue: json!([]), acl: None };
+        let mut c = Client { label: "x".into(), icon: "speaker".into(), reported: "x".into(), conn: 1, tx, state: None, queue: json!([]), acl: None };
         let sess = |p: &str, cid: &str| Session { cid: cid.into(), player: p.into(), expires: 0 };
         let mut groups = HashMap::new();
         // unknown / open computer: only sessions whose code came from it
