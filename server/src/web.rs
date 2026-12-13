@@ -1118,6 +1118,13 @@ fn follow_cmd(s: &AppState, sess: &Session, body: &Value) -> Response {
             if access(sess, &leader, lc, &groups, admin).is_none_or(|(_, f)| f & play == 0) {
                 return err(StatusCode::FORBIDDEN, "you need the play right on the other computer");
             }
+            // ytplayer before 1.7 does not report what it plays in a form followers can use
+            if lc.state.as_ref().is_some_and(|(_, st)| st.get("started").is_none()) {
+                return err(
+                    StatusCode::CONFLICT,
+                    &format!("\"{}\" runs an old ytplayer: stop it there (Ctrl+T) and start ytplayer again, it updates itself", lc.label),
+                );
+            }
             Some(lc.label.clone())
         };
         (fc.label.clone(), llabel)

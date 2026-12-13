@@ -2387,6 +2387,13 @@ local function applySync(m)
     return
   end
   f.online = true
+  if m.started == nil and m.playing ~= nil then -- the leader runs ytplayer before 1.7
+    if not f.warned then
+      f.warned = true
+      setStatus("Multiroom: restart ytplayer on " .. f.label .. " to update it", true, 30)
+    end
+    return
+  end
   S.syncXfade = tonumber(m.crossfade) or 0
   S.syncNext = type(m.nextid) == "string" and m.nextid or nil
   S.syncSb = type(m.sb) == "string" and m.sb or ""
