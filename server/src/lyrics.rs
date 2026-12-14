@@ -77,7 +77,7 @@ impl Lyrics {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
-            .user_agent(concat!("ccyt-server/", env!("CARGO_PKG_VERSION"), " (https://github.com/wildesPepega/cctyt)"))
+            .user_agent(concat!("ccyt-server/", env!("CARGO_PKG_VERSION"), " (https://github.com/wildesPepega/Computify)"))
             .build()
             .expect("http client");
         Self { http, cache: Mutex::new(HashMap::new()) }

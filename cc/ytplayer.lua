@@ -61,12 +61,12 @@ local args = { ... }
 -- missing: in 0.7 sendMessage has positional arguments and would broadcast to everyone.
 local function sendPrivate(box, text, player)
   if box.sendMessageToPlayer then
-    local ok, res, err = pcall(box.sendMessageToPlayer, text, player, "cctyt")
+    local ok, res, err = pcall(box.sendMessageToPlayer, text, player, "Computify")
     if ok and res then return true end
     return false, tostring(ok and err or res)
   end
   if box.sendMessage then
-    local ok, res, err = pcall(box.sendMessage, text, { player = player, prefix = "cctyt" })
+    local ok, res, err = pcall(box.sendMessage, text, { player = player, prefix = "Computify" })
     if ok and res then return true end
     return false, tostring(ok and err or res)
   end
@@ -315,7 +315,7 @@ if args[1] == "webtest" then
   print("Chat Box: " .. (bt or "NOT FOUND"))
   if box then
     print("  methods: " .. table.concat(peripheral.getMethods(peripheral.getName(box)) or {}, " "))
-    local ok, why = sendPrivate(box, "cctyt test message (only you can see this)", name)
+    local ok, why = sendPrivate(box, "Computify test message (only you can see this)", name)
     print("  private message -> " .. (ok and "sent" or ("FAILED: " .. tostring(why))))
   end
   print("Rights: " .. rightsText())

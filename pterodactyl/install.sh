@@ -32,7 +32,7 @@ case "$ARCH" in
   *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 
-GIT_REPO="${GIT_REPO:-https://github.com/wildesPepega/cctyt.git}"
+GIT_REPO="${GIT_REPO:-https://github.com/wildesPepega/Computify.git}"
 VERSION="${CCYT_VERSION:-latest}"
 
 # ------------------------------------------------------------- ccyt-server

@@ -1,4 +1,4 @@
-// cctyt web dashboard. All text from the server is inserted with textContent (no HTML).
+// Computify web dashboard. All text from the server is inserted with textContent (no HTML).
 // Live updates come as Server-Sent Events (/api/web/events); clicks change the page at once
 // (optimistic) and the next event from the computer confirms or corrects it.
 "use strict";

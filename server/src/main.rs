@@ -158,7 +158,7 @@ impl Config {
             admins: env("CCYT_ADMINS")
                 .map(|v| v.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
                 .unwrap_or_default(),
-            update_repo: env("CCYT_UPDATE_REPO").unwrap_or_else(|| "wildesPepega/cctyt".into()),
+            update_repo: env("CCYT_UPDATE_REPO").unwrap_or_else(|| "wildesPepega/Computify".into()),
             ytdlp_args: env("CCYT_YTDLP_ARGS")
                 .map(|s| s.split_whitespace().map(String::from).collect())
                 .unwrap_or_default(),

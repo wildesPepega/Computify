@@ -1,4 +1,4 @@
-# cctyt – YouTube player for CC:Tweaked
+# Computify – music and video player for CC:Tweaked
 
 A YouTube player for ComputerCraft (CC:Tweaked). It plays audio through speakers and shows the cover, controls and queue on the computer and on any number of monitors.
 
@@ -127,7 +127,7 @@ Security: codes are random (40 bit), valid for 5 minutes and one use, with 5 att
 
 1. In the panel, go to *Admin → Nests → Import Egg* and import `pterodactyl/egg-ccyt-server.json`.
 2. Create a server with the egg.
-3. The install script downloads the prebuilt static binary from the [latest release](https://github.com/wildesPepega/cctyt/releases/latest) (x86_64 or aarch64), plus `yt-dlp` and a static `ffmpeg` into `bin/`. No compiler is needed.
+3. The install script downloads the prebuilt static binary from the [latest release](https://github.com/wildesPepega/Computify/releases/latest) (x86_64 or aarch64), plus `yt-dlp` and a static `ffmpeg` into `bin/`. No compiler is needed.
 4. Start the server. The console shows the settings and then `ccyt listening on 0.0.0.0:<port>`. Each line after that has the time, an area (`audio`, `video`, `cache`, `link`, `web`, `update`, `yt-dlp`) and a readable message with song titles, e.g. `14:03:22  audio    ▶ "Never Gonna Give You Up" from 0:00 · stereo · from cache`. Errors are red, warnings yellow; `NO_COLOR=1` or `CCYT_COLOR=0` turns colours off.
 
 Variables:
