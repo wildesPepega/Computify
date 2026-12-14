@@ -1,6 +1,6 @@
 [package]
 name = "ccyt-server"
-version = "1.11.0"
+version = "1.12.0"
 edition = "2021"
 description = "Computify: YouTube music and video player server for CC:Tweaked (ComputerCraft) speakers and monitors, with a web dashboard"
 

@@ -2673,6 +2673,28 @@ local function webCommand(m)
   if c ~= "volume" and c ~= "seek" then setStatus("Web: " .. by .. " - " .. c) end
 end
 
+-- After a restart (chunk reload, Minecraft server restart) the computer asks the server for
+-- its last state once and continues there: same queue, track, second, shuffle and repeat.
+-- Only with an empty queue: tracks added before the answer win.
+local restoreAsked = false
+local function applyRestore(m)
+  if #S.queue > 0 or S.follow or type(m.queue) ~= "table" then return end
+  local list = cleanTracks(m.queue)
+  if #list == 0 then return end
+  S.queue = list
+  S.idx = clamp(math.floor(tonumber(m.idx) or 1), 1, #list)
+  local cur = list[S.idx]
+  local pos = tonumber(m.pos) or 0
+  if pos < 0 or (cur.duration and pos >= cur.duration - 2) then pos = 0 end
+  if type(m.shuffle) == "boolean" then S.shuffle = m.shuffle end
+  if m.loop == "off" or m.loop == "all" or m.loop == "one" then S.loop = m.loop end
+  if type(m.autoplay) == "boolean" then S.autoplay = m.autoplay end
+  if tonumber(m.volume) then setVolume(tonumber(m.volume)) end
+  S.playing, S.ended, S.startAt, S.dur = m.playing == true, false, pos, cur.duration
+  bump()
+  setStatus("Restored: " .. trunc(cur.title, 30) .. " at " .. fmtTime(pos), false, 8)
+end
+
 local function controlLoop()
   if settings.get("ytplayer.web") == false then
     while true do os.pullEvent("ytp_never") end
@@ -2686,6 +2708,10 @@ local function controlLoop()
     if ws then
       backoff = 2
       S.controlWs, S.webOnline = ws, true
+      if not restoreAsked then
+        restoreAsked = true
+        if #S.queue == 0 and not S.follow then pcall(ws.send, textutils.serialiseJSON({ type = "restore" })) end
+      end
       local lastState, lastSent, lastQueue = nil, 0, nil
       local timer = os.startTimer(0)
       local quick, quickAt, lastQuick, lastTick = nil, 0, 0, 0
@@ -2720,6 +2746,8 @@ local function controlLoop()
               end
               addTracks(list, true)
             end
+          elseif type(m) == "table" and m.type == "restore" then
+            applyRestore(m)
           elseif type(m) == "table" and m.type == "follow" then
             setFollow(m)
           elseif type(m) == "table" and m.type == "sync" then

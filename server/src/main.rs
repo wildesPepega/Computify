@@ -501,6 +501,7 @@ async fn main() {
         offline_full: Default::default(),
         offline_failed: Default::default(),
     });
+    state.web.load_history(state.db.history_load());
     tokio::spawn(offline::run(state.clone()));
     if cfg.autoupdate {
         self_update::spawn_periodic(cfg.update_repo.clone(), state.active.clone());

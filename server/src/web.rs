@@ -65,6 +65,35 @@ struct Client {
     queue: Value,
     /// owner + rules as reported by the computer (None until its first state)
     acl: Option<Acl>,
+    /// last save of the player state in the database (time, signature)
+    saved: Option<(Instant, String)>,
+}
+
+/// What is saved of a computer's player (restored after it restarts): built from its last
+/// state report and queue.
+fn saved_state(state: &Value, queue: &Value) -> Value {
+    let mut v = json!({"queue": queue, "saved": now_unix()});
+    for k in ["idx", "pos", "playing", "shuffle", "loop", "autoplay", "volume"] {
+        if let Some(x) = state.get(k) {
+            v[k] = x.clone();
+        }
+    }
+    v
+}
+
+/// Signature of what must be saved at once when it changes (track, position in the queue, queue).
+fn save_sig(state: &Value, queue: &Value) -> String {
+    let ids: Vec<&str> = queue.as_array().map(|q| q.iter().filter_map(|t| t["id"].as_str()).collect()).unwrap_or_default();
+    format!("{}|{}|{}|{}|{}", state["idx"], state["track"], state["playing"], state["shuffle"], ids.join(","))
+        + &format!("|{}|{}", state["loop"], state["volume"])
+}
+
+/// Saving: at once when the signature changed, otherwise at most every 5 s.
+fn save_due(last: Option<&(Instant, String)>, sig: &str, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some((t, old)) => old != sig || now.duration_since(*t) >= Duration::from_secs(5),
+    }
 }
 
 /// icons a computer can get in the dashboard
@@ -505,6 +534,11 @@ impl Web {
         }
     }
 
+    /// History saved in the database (at start).
+    pub fn load_history(&self, h: HashMap<String, std::collections::VecDeque<Value>>) {
+        *self.history.lock().unwrap() = h;
+    }
+
     pub fn notify(&self, kind: &'static str, cid: &str) {
         let _ = self.events.send((kind, cid.to_string()));
     }
@@ -664,7 +698,7 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, reported
     let (label, icon) = s.web.display_name(&cid, &reported);
     s.web.clients.lock().unwrap().insert(
         cid.clone(),
-        Client { label: label.clone(), icon, reported: reported.clone(), conn, tx, state: None, queue: json!([]), acl: None },
+        Client { label: label.clone(), icon, reported: reported.clone(), conn, tx, state: None, queue: json!([]), acl: None, saved: None },
     );
     info!("web", "computer \"{label}\" connected");
     s.web.notify("computers", &cid);
@@ -682,6 +716,9 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, reported
                 let Message::Text(t) = msg else { continue };
                 let Ok(mut v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                 fix_lua_lists(&mut v);
+                // written to the database after the client lock is released
+                let mut to_save: Option<Value> = None;
+                let mut hist_new: Option<Value> = None;
                 match v.get("type").and_then(Value::as_str) {
                     Some("state") => {
                         if let Some(c) = s.web.clients.lock().unwrap().get_mut(&cid) {
@@ -711,15 +748,21 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, reported
                                     if let Some(e) = entry {
                                         let mut e = e.clone();
                                         e["t"] = json!(now_unix());
-                                        h.push_back(e);
+                                        h.push_back(e.clone());
                                         if h.len() > 100 {
                                             h.pop_front();
                                         }
+                                        hist_new = Some(e);
                                         s.web.notify("history", &cid);
                                     }
                                 }
                             }
                             c.acl = Some(acl);
+                            let sig = save_sig(&v, &c.queue);
+                            if save_due(c.saved.as_ref(), &sig, Instant::now()) {
+                                to_save = Some(saved_state(&v, &c.queue));
+                                c.saved = Some((Instant::now(), sig));
+                            }
                             c.state = Some((Instant::now(), v));
                             if changed {
                                 s.web.notify("computers", &cid);
@@ -731,9 +774,25 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, reported
                     Some("queue") => {
                         if let Some(c) = s.web.clients.lock().unwrap().get_mut(&cid) {
                             c.queue = v.get("queue").cloned().unwrap_or(json!([]));
+                            if let Some((_, st)) = &c.state {
+                                let sig = save_sig(st, &c.queue);
+                                if save_due(c.saved.as_ref(), &sig, Instant::now()) {
+                                    to_save = Some(saved_state(st, &c.queue));
+                                    c.saved = Some((Instant::now(), sig));
+                                }
+                            }
                         }
                         s.web.notify("queue", &cid);
                         s.web.relay(&cid, &s.web.followers(&cid), true);
+                    }
+                    Some("restore") => {
+                        // the computer just started with an empty queue: its last saved state
+                        let mut m = s.db.state_get(&cid).unwrap_or_else(|| json!({}));
+                        m["type"] = json!("restore");
+                        if m["queue"].as_array().is_some_and(|q| !q.is_empty()) {
+                            info!("web", "\"{label}\" restores its queue ({} tracks)", m["queue"].as_array().map_or(0, Vec::len));
+                        }
+                        s.web.send_to(&cid, m);
                     }
                     Some("fwd") => {
                         // multiroom: a control on a follower acts on its leader
@@ -808,13 +867,24 @@ async fn control_loop(mut ws: WebSocket, s: Arc<AppState>, cid: String, reported
                     }
                     _ => {}
                 }
+                if let Some(e) = hist_new {
+                    s.db.history_add(&cid, &e);
+                }
+                if let Some(st) = to_save {
+                    s.db.state_save(&cid, &st);
+                }
             }
         }
     }
-    let gone = {
+    let removed = {
         let mut clients = s.web.clients.lock().unwrap();
-        clients.get(&cid).is_some_and(|c| c.conn == conn) && clients.remove(&cid).is_some()
+        if clients.get(&cid).is_some_and(|c| c.conn == conn) { clients.remove(&cid) } else { None }
     };
+    let gone = removed.is_some();
+    // the computer went away (often: the Minecraft server stops): save its very last state
+    if let Some(Client { state: Some((_, st)), queue, .. }) = &removed {
+        s.db.state_save(&cid, &saved_state(st, queue));
+    }
     if gone {
         s.web.relay(&cid, &s.web.followers(&cid), false);
         s.web.notify("computers", &cid);
@@ -1998,6 +2068,41 @@ mod tests {
     }
 
     #[test]
+    fn saved_state_keeps_player_fields() {
+        let st = json!({"type": "state", "playing": true, "pos": 42.5, "dur": 200.0, "idx": 2, "track": "bbbbbbbbbbb",
+                        "shuffle": true, "loop": "all", "autoplay": false, "volume": 0.7, "owner": "Steve", "rules": []});
+        let q = json!([{"id": "aaaaaaaaaaa", "title": "A", "author": "x", "duration": 100.0},
+                       {"id": "bbbbbbbbbbb", "title": "B", "author": "y", "duration": 200.0}]);
+        let v = saved_state(&st, &q);
+        assert_eq!(v["queue"], q);
+        assert_eq!(v["idx"], 2);
+        assert_eq!(v["pos"], 42.5);
+        assert_eq!(v["playing"], true);
+        assert_eq!(v["shuffle"], true);
+        assert_eq!(v["loop"], "all");
+        assert_eq!(v["autoplay"], false);
+        assert_eq!(v["volume"], 0.7);
+        assert!(v.get("owner").is_none(), "rights are not part of the player state");
+    }
+
+    #[test]
+    fn save_timing() {
+        let st = json!({"idx": 1, "track": "aaaaaaaaaaa", "pos": 1.0});
+        let q = json!([{"id": "aaaaaaaaaaa"}]);
+        let sig = save_sig(&st, &q);
+        let now = Instant::now();
+        assert!(save_due(None, &sig, now), "first report is saved");
+        let last = (now, sig.clone());
+        assert!(!save_due(Some(&last), &sig, now + Duration::from_secs(2)), "same track, 2 s later: wait");
+        assert!(save_due(Some(&last), &sig, now + Duration::from_secs(6)), "5 s passed");
+        let other = save_sig(&json!({"idx": 2, "track": "bbbbbbbbbbb", "pos": 0.0}), &json!([{"id": "aaaaaaaaaaa"}, {"id": "bbbbbbbbbbb"}]));
+        assert_ne!(sig, other);
+        assert!(save_due(Some(&last), &other, now + Duration::from_secs(1)), "new track: at once");
+        let same_track_new_pos = save_sig(&json!({"idx": 1, "track": "aaaaaaaaaaa", "pos": 3.0}), &q);
+        assert_eq!(sig, same_track_new_pos, "the position alone does not force a save");
+    }
+
+    #[test]
     fn computer_names() {
         assert_eq!(clean_pc_name("  Keller "), Some("Keller".to_string()));
         assert_eq!(clean_pc_name(""), Some(String::new()));
@@ -2039,7 +2144,7 @@ mod tests {
     #[test]
     fn rights() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut c = Client { label: "x".into(), icon: "speaker".into(), reported: "x".into(), conn: 1, tx, state: None, queue: json!([]), acl: None };
+        let mut c = Client { label: "x".into(), icon: "speaker".into(), reported: "x".into(), conn: 1, tx, state: None, queue: json!([]), acl: None, saved: None };
         let sess = |p: &str, cid: &str| Session { cid: cid.into(), player: p.into(), expires: 0 };
         let mut groups = HashMap::new();
         // unknown / open computer: only sessions whose code came from it
