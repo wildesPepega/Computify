@@ -3,6 +3,7 @@
 // (optimistic) and the next event from the computer confirms or corrects it.
 "use strict";
 const $ = (id) => document.getElementById(id);
+const $$ = (sel) => document.querySelectorAll(sel);
 const enc = encodeURIComponent;
 
 // ------------------------------------------------------------------ icons --
@@ -21,7 +22,7 @@ const ICONS = {
   next1: "M3 10h11v2H3zm0-4h11v2H3zm0 8h7v2H3zm13-1v8l6-4z",
   mic: "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
   vol: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
-  disc: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z",
+  volOff: "M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z",
   search: "M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
   library: "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5a2.5 2.5 0 01-5 0 2.5 2.5 0 012.5-2.5c.57 0 1.08.19 1.5.51V5h4v2z",
   history: "M13 3a9 9 0 00-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0013 21a9 9 0 000-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z",
@@ -33,8 +34,29 @@ const ICONS = {
   menu: "M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z",
   note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
   devices: "M4 6h18V4H4c-1.1 0-2 .9-2 2v11H0v3h14v-3H4V6zm19 2h-6c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h6c.55 0 1-.45 1-1V9c0-.55-.45-1-1-1zm-1 9h-4v-7h4v7z",
+  home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+  back: "M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z",
+  fwd: "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z",
+  chevDown: "M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z",
+  full: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
+  fullExit: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
+  clock: "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z",
+  npv: "M16 20H2V4h14v16zm2-12h4V4h-4v4zm0 12h4v-4h-4v4zm0-6h4v-4h-4v4z",
+  eq: "M4 20h3V10H4v10zm6 0h3V4h-3v16zm6 0h3v-7h-3v7z",
+  // computer icons (the names are the server's PC_ICONS)
   speaker: "M17 2H7c-1.1 0-2 .9-2 2v16c0 1.1.9 1.99 2 1.99L17 22c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-5 2c1.1 0 2 .9 2 2s-.9 2-2 2c-1.11 0-2-.9-2-2s.89-2 2-2zm0 16c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z",
+  tv: "M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z",
+  bed: "M7 13c1.66 0 3-1.34 3-3S8.66 7 7 7s-3 1.34-3 3 1.34 3 3 3zm12-6h-8v7H3V5H1v15h2v-3h18v3h2v-9c0-2.21-1.79-4-4-4z",
+  kitchen: "M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-9.03C11.34 12.84 13 11.12 13 9V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z",
+  music: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+  party: "M12 6c1.11 0 2-.9 2-2 0-.38-.1-.73-.29-1.03L12 0l-1.71 2.97c-.19.3-.29.65-.29 1.03 0 1.1.9 2 2 2zm6 3h-5V7h-2v2H6c-1.66 0-3 1.34-3 3v1.54c0 1.08.88 1.96 1.96 1.96.52 0 1.02-.2 1.38-.57l2.14-2.13 2.13 2.13c.74.74 2.03.74 2.77 0l2.14-2.13 2.13 2.13c.37.37.86.57 1.38.57 1.08 0 1.96-.88 1.96-1.96V12C21 10.34 19.66 9 18 9zm-1.4 6.99l-1.07-1.07-1.08 1.07c-1.3 1.3-3.58 1.31-4.89 0l-1.07-1.07-1.09 1.07C6.75 16.64 5.88 17 4.96 17c-.73 0-1.4-.23-1.96-.61V21c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-4.61c-.56.38-1.23.61-1.96.61-.92 0-1.79-.36-2.44-1.01z",
+  work: "M20 6h-4V4c0-1.11-.89-2-2-2h-4c-1.11 0-2 .89-2 2v2H4c-1.11 0-1.99.89-1.99 2L2 19c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-6 0h-4V4h4v2z",
+  tree: "M17 12h2L12 2 5.05 12H7l-3.9 6h6.92v4h3.95v-4H21z",
+  castle: "M2 21V7h3v3h2V7h3v3h4V7h3v3h2V7h3v14h-8v-5a2 2 0 00-4 0v5z",
+  boat: "M11 2v11H4zm2 2c4 2 6 5 6 9h-6zM2 15h20l-3 5H5z",
+  pickaxe: "M9 2.5Q19 3 21.5 15l-2 .3Q17 6 9 4.5zM2.3 20.3l13-13 1.4 1.4-13 13z",
 };
+const PC_ICONS = ["speaker", "tv", "home", "bed", "kitchen", "music", "party", "work", "tree", "castle", "boat", "pickaxe"];
 const NS = "http://www.w3.org/2000/svg";
 function icon(name) {
   const s = document.createElementNS(NS, "svg");
@@ -51,6 +73,7 @@ function setIcon(btn, name) {
   btn.dataset.icon = name;
   btn.replaceChildren(icon(name));
 }
+const pcIcon = (c) => (c && PC_ICONS.includes(c.icon) ? c.icon : "speaker");
 
 // ---------------------------------------------------------------- helpers --
 function el(tag, props, ...kids) {
@@ -67,8 +90,8 @@ function iconBtn(name, title, fn, cls) {
   b.append(icon(name));
   return b;
 }
-function playBtn(title, fn, playing) {
-  const b = el("button", { type: "button", className: "play-btn lg", title, onclick: fn });
+function playBtn(title, fn, playing, cls) {
+  const b = el("button", { type: "button", className: `play-btn ${cls || "lg"}`, title, onclick: (ev) => { ev.stopPropagation(); fn(ev); } });
   b.setAttribute("aria-label", title);
   b.append(icon(playing ? "pause" : "play"));
   return b;
@@ -96,6 +119,9 @@ const thumbUrl = (id, big) => `https://i.ytimg.com/vi/${enc(id)}/${big ? "hqdefa
 const msg = (node, text, isErr) => { node.textContent = text || ""; node.classList.toggle("err", !!isErr); };
 const slim = (t) => ({ id: t.id, title: t.title || "", author: t.author || "", duration: t.duration || undefined });
 const ytUrl = (id) => `https://www.youtube.com/watch?v=${enc(id)}`;
+const touch = () => matchMedia("(hover: none)").matches;
+const wide = () => matchMedia("(min-width: 1181px)").matches;
+const phone = () => matchMedia("(max-width: 820px)").matches;
 
 // Covers: a box with a placeholder icon; the picture lies on top and is removed when it fails,
 // so an empty or broken cover never shows a browser frame.
@@ -117,6 +143,67 @@ function thumbBox(id, cls, placeholder) {
   setThumb(d, id, false, placeholder, true);
   return d;
 }
+
+// The main colour of a cover (for the page, lyrics and player backgrounds): the average of a
+// 16x16 copy, made darker and more colourful so white text stays readable.
+const colorCache = new Map();
+const DEFAULT_RGB = [83, 26, 33];
+function coverColor(id) {
+  if (!id) return Promise.resolve(DEFAULT_RGB);
+  if (colorCache.has(id)) return colorCache.get(id);
+  const p = new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        if (img.naturalWidth <= 120) return resolve(DEFAULT_RGB);
+        const c = document.createElement("canvas");
+        c.width = c.height = 16;
+        const x = c.getContext("2d", { willReadFrequently: true });
+        // skip the black bars some covers have at the top and bottom
+        x.drawImage(img, 0, img.naturalHeight * 0.15, img.naturalWidth, img.naturalHeight * 0.7, 0, 0, 16, 16);
+        const d = x.getImageData(0, 0, 16, 16).data;
+        let r = 0, g = 0, b = 0, w = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+          const wt = 1 + (mx - mn) / 32; // colourful pixels count more
+          r += d[i] * wt; g += d[i + 1] * wt; b += d[i + 2] * wt; w += wt;
+        }
+        resolve(tone([r / w, g / w, b / w]));
+      } catch (_) { resolve(DEFAULT_RGB); }
+    };
+    img.onerror = () => resolve(DEFAULT_RGB);
+    img.src = thumbUrl(id, false);
+  });
+  colorCache.set(id, p);
+  return p;
+}
+function tone([r, g, b]) {
+  // to HSL, then lightness 0.22-0.32 and saturation at least 0.35
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  let h = 0, s = 0;
+  const l = (mx + mn) / 2;
+  if (mx !== mn) {
+    const d = mx - mn;
+    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h /= 6;
+  }
+  const L = Math.min(0.32, Math.max(0.22, l * 0.6)), S = s < 0.08 ? s : Math.max(0.35, Math.min(0.75, s));
+  const q = L < 0.5 ? L * (1 + S) : L + S - L * S, p = 2 * L - q;
+  const f = (t) => {
+    t = (t + 1) % 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  return [f(h + 1 / 3), f(h), f(h - 1 / 3)].map((v) => Math.round(v * 255));
+}
+const rgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+// lyrics sit on a lighter shade, so the dark upcoming lines stay readable
+const bright = (c) => c.map((v) => Math.min(255, Math.round(v * 1.75 + 12)));
 
 let toastTimer = 0;
 function toast(text, isErr) {
@@ -153,10 +240,14 @@ const G = {
   queue: [], shownAt: 0,
   groups: [], colors: [], admin: false,
   playlists: [], favs: new Set(), history: [],
-  view: "now", pl: null, results: [], qsel: new Set(), psel: new Set(),
+  view: "home", pl: null, results: [], qsel: new Set(), psel: new Set(),
+  panel: localStorage.getItem("ccyt_panel") ?? "now", // right panel: "now", "queue" or "" (closed)
+  fs: null, // full screen player: null, "cover", "lyrics" or "queue"
 };
+const FLAGS = ["play", "queue", "volume", "settings", "ingame", "manage"];
 const can = (f) => !!(G.info && G.info.online && (G.info.role === "open" || (G.info.flags || []).includes(f)));
-const pcLabel = () => (G.info && G.info.label) || (G.computers.find((c) => c.cid === G.pc) || {}).label || "";
+const curPc = () => G.computers.find((c) => c.cid === G.pc) || null;
+const pcLabel = () => (G.info && G.info.label) || (curPc() || {}).label || "";
 const curTrack = () => {
   if (!G.st) return null;
   const t = G.queue[(G.st.idx || 0) - 1];
@@ -243,7 +334,7 @@ setInterval(() => { if (!$("app").hidden && (!es || es.readyState !== EventSourc
 
 function onComputers(d) {
   G.me = d.player || "";
-  G.computers = d.computers || [];
+  G.computers = asList(d.computers);
   $("who").textContent = G.me;
   $("avatar").textContent = G.me.slice(0, 1).toUpperCase();
   if (!G.computers.some((c) => c.cid === G.pc)) {
@@ -261,6 +352,7 @@ function onState(d) {
   applyGuards(st);
   G.st = st;
   G.shownAt = Date.now();
+  renderDevice();
   renderAll();
 }
 function onQueue(d) {
@@ -273,16 +365,16 @@ function onQueue(d) {
   renderAll();
 }
 function onGroups(d) {
-  G.groups = d.groups || [];
+  G.groups = asList(d.groups);
   G.admin = !!d.admin;
-  G.colors = d.colors || Object.keys(CC_COLORS);
+  G.colors = asList(d.colors).length ? d.colors : Object.keys(CC_COLORS);
   renderGroups();
   renderRights();
 }
 function onPlaylists(d) {
   const old = new Map(G.playlists.map((p) => [p.id, p.updated]));
-  G.playlists = d.playlists || [];
-  G.favs = new Set(d.favs || []);
+  G.playlists = asList(d.playlists);
+  G.favs = new Set(asList(d.favs));
   renderPlaylists();
   renderFavs();
   if (G.pl && G.view === "playlist") {
@@ -294,8 +386,9 @@ function onPlaylists(d) {
 }
 function onHistory(d) {
   if (G.pc && d.cid && d.cid !== G.pc) return;
-  G.history = d.history || [];
+  G.history = asList(d.history);
   renderHistory();
+  renderHome();
 }
 
 function selectPc(cid) {
@@ -338,11 +431,11 @@ async function logout() {
   signedOut();
 }
 $("logout").onclick = logout;
-$("logout2").onclick = logout;
 function signedOut() {
   if (es) { es.close(); es = null; }
   clearTimeout(esRetry);
   G.info = null; G.st = null;
+  closePlayer();
   $("login").hidden = false;
   $("app").hidden = true;
 }
@@ -361,61 +454,111 @@ async function start() {
 }
 
 // ----------------------------------------------------------------- routing --
-const NAV = [
-  ["now", "Now playing", "disc"], ["search", "Search", "search"], ["queue", "Queue", "queue"],
-  ["playlists", "Playlists", "library"], ["history", "History", "history"],
-  ["rights", "Rights & groups", "group"], ["settings", "Settings", "tune"],
-];
-const MNAV = [["now", "Playing", "disc"], ["search", "Search", "search"], ["queue", "Queue", "queue"], ["playlists", "Library", "library"], ["more", "More", "menu"]];
-$("nav").replaceChildren(...NAV.map(([v, label, ic]) => el("a", { href: `#/${v}`, dataset: { v } }, icon(ic), label)));
+const NAV = [["home", "Home", "home"], ["search", "Search", "search"]];
+const NAV2 = [["queue", "Queue", "queue"], ["history", "Recently played", "history"], ["rights", "Rights & groups", "group"], ["settings", "Settings", "tune"]];
+const VIEWS = ["home", "search", "queue", "playlists", "history", "rights", "settings"];
+const TITLES = { home: "Home", search: "Search", queue: "Queue", playlists: "Your Library", history: "Recently played", rights: "Rights & groups", settings: "Settings" };
+const MNAV = [["home", "Home", "home"], ["search", "Search", "search"], ["playlists", "Your Library", "library"], ["more", "More", "menu"]];
+const navLink = ([v, label, ic]) => el("a", { href: `#/${v}`, dataset: { v }, title: label }, icon(ic), el("span", { className: "lbl" }, label));
+$("nav").replaceChildren(...NAV.map(navLink));
+$("nav2").replaceChildren(...NAV2.map(navLink));
 $("mnav").replaceChildren(...MNAV.map(([v, label, ic]) => {
   const a = el("a", { href: v === "more" ? "#" : `#/${v}`, dataset: { v } }, icon(ic), label);
   if (v === "more") a.onclick = (ev) => { ev.preventDefault(); $("app").classList.toggle("drawer"); };
   return a;
 }));
 $("main").addEventListener("click", () => $("app").classList.remove("drawer"));
+setIcon($("lib-ic"), "library");
+setIcon($("go-back"), "back");
+setIcon($("go-fwd"), "fwd");
+setIcon($("search-ic"), "search");
+$$(".tclock").forEach((c) => c.append(icon("clock")));
+$("go-back").onclick = () => history.back();
+$("go-fwd").onclick = () => history.forward();
+// the library collapses to a rail of covers
+const setCollapsed = (on) => { $("app").classList.toggle("collapsed", on); localStorage.setItem("ccyt_lib_collapsed", on ? "1" : ""); $("lib-toggle").title = on ? "Expand Your Library" : "Collapse Your Library"; };
+setCollapsed(localStorage.getItem("ccyt_lib_collapsed") === "1");
+$("lib-toggle").onclick = () => { if (matchMedia("(max-width: 1000px)").matches) location.hash = "#/playlists"; else setCollapsed(!$("app").classList.contains("collapsed")); };
 
 function route() {
-  const h = location.hash.replace(/^#\/?/, "") || "now";
+  const h = location.hash.replace(/^#\/?/, "") || "home";
   let [view, arg] = h.split("/");
   if (view === "playlist" && arg) { G.view = "playlist"; openPlaylist(arg); }
-  else { if (!NAV.some((n) => n[0] === view)) view = "now"; G.view = view; G.pl = null; }
+  else { if (!VIEWS.includes(view)) view = "home"; G.view = view; G.pl = null; }
   const section = G.view === "playlist" ? "playlists" : G.view;
-  document.querySelectorAll(".view").forEach((v) => { v.hidden = v.dataset.view !== section; });
+  $$(".view").forEach((v) => { v.hidden = v.dataset.view !== section; });
   $("pl-list").hidden = G.view === "playlist";
   $("pl-detail").hidden = G.view !== "playlist";
-  document.querySelectorAll("#nav a, #mnav a").forEach((a) => a.classList.toggle("sel", a.dataset.v === section));
+  $$("#nav a, #nav2 a, #mnav a").forEach((a) => a.classList.toggle("sel", a.dataset.v === section && G.view !== "playlist"));
   $("app").classList.remove("drawer");
   $("main").scrollTop = 0;
+  onScroll();
+  $("top-title").textContent = TITLES[G.view] || "";
   if (G.view === "search") setTimeout(() => $("q").focus(), 0);
-  sigs.pls = "";
+  if (G.view !== "playlist") setPage(G.view === "home" ? DEFAULT_RGB : G.view === "search" ? [18, 18, 18] : [44, 44, 44]);
+  sigs.pls = ""; sigs.plColor = "";
   renderPlaylists();
   renderAll();
 }
 window.addEventListener("hashchange", route);
+// the top bar takes the page colour and shows the title once the page is scrolled
+function onScroll() {
+  const y = $("main").scrollTop;
+  $("topbar").style.setProperty("--o", String(Math.min(1, y / 220)));
+  $("top-title").style.setProperty("--t", y > 200 ? "1" : "0");
+}
+$("main").addEventListener("scroll", onScroll, { passive: true });
+let pageReq = 0;
+function setPage(c) { pageReq++; $("main").style.setProperty("--page-rgb", c.join(", ")); }
+function setPageFrom(id) {
+  const n = ++pageReq;
+  coverColor(id).then((c) => { if (n === pageReq) $("main").style.setProperty("--page-rgb", c.join(", ")); });
+}
 
 // ------------------------------------------------------------- track rows --
-// o: {index, cur, onPlay, buttons: [[icon, title, fn]], menu: [[label, fn]], sel: Set, key, drag: fn(from,to)}
+// o: {index, cur, onPlay, buttons: [[icon, title, fn]], menu: [[label, fn]], sel: Set, key, keys: [all keys in order],
+//     onSel, drag: fn(from,to), dragIndex, durText}
 function trackRow(t, o) {
   const li = el("li", { className: o.cur ? "cur" : "" });
-  const num = el("div", { className: "num" }, el("span", { className: "n" }, String(o.index + 1)));
+  const num = el("div", { className: "num" });
+  if (o.cur && G.st && G.st.playing) num.append(el("span", { className: "eq" }, icon("eq")));
+  else num.append(el("span", { className: "n" }, String(o.index + 1)));
+  if (o.onPlay) {
+    const pb = el("button", { type: "button", className: "rowplay icon-btn", title: "Play", onclick: (ev) => { ev.stopPropagation(); o.onPlay(); } }, icon("play"));
+    num.append(pb);
+  }
   if (o.sel) {
     const ck = el("input", { type: "checkbox", className: "ck", checked: o.sel.has(o.key), title: "Select" });
     ck.onclick = (ev) => ev.stopPropagation();
-    ck.onchange = () => { if (ck.checked) o.sel.add(o.key); else o.sel.delete(o.key); o.onSel && o.onSel(); };
+    ck.onchange = () => { if (ck.checked) o.sel.add(o.key); else o.sel.delete(o.key); o.sel.anchor = o.key; o.onSel && o.onSel(); };
     num.append(ck);
     if (o.sel.has(o.key)) li.classList.add("selr");
   }
   const cover = thumbBox(t.id);
   const meta = el("div", { className: "meta" }, el("div", { className: "tt" }, t.title || t.id), el("div", { className: "ta" }, t.author || ""));
-  if (o.onPlay) { meta.onclick = o.onPlay; meta.title = o.playTitle || "Play"; }
   const acts = el("div", { className: "acts" });
   const fav = G.favs.has(t.id);
   acts.append(iconBtn(fav ? "heart" : "heartO", fav ? "Remove from Favorites" : "Add to Favorites", () => toggleFav(t), fav ? "fav" : ""));
   for (const [ic, title, fn] of o.buttons || []) acts.append(iconBtn(ic, title, fn));
   acts.append(iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, trackMenu(t, o.menu))));
-  li.append(num, cover, meta, el("div", { className: "dur" }, o.durText || fmt(t.duration)), acts);
-  if (o.drag) { cover.classList.add("drag"); cover.title = "Drag to reorder"; dragHandle(cover, li, o.index, o.drag); }
+  li.append(num, el("div", { className: "title" }, cover, meta), el("div", { className: "dur" }, o.durText || fmt(t.duration)), acts);
+  // like a desktop music app: click selects, Ctrl/Shift click selects more, double-click plays;
+  // on touch screens a tap plays
+  li.onclick = (ev) => {
+    if (touch()) { if (o.onPlay) o.onPlay(); return; }
+    if (!o.sel) return;
+    if (ev.ctrlKey || ev.metaKey) { if (o.sel.has(o.key)) o.sel.delete(o.key); else o.sel.add(o.key); }
+    else if (ev.shiftKey && o.sel.anchor && o.keys) {
+      const a = o.keys.indexOf(o.sel.anchor), b = o.keys.indexOf(o.key);
+      if (a >= 0 && b >= 0) { o.sel.clear(); for (let i = Math.min(a, b); i <= Math.max(a, b); i++) o.sel.add(o.keys[i]); }
+    } else if (o.sel.size === 1 && o.sel.has(o.key)) { o.sel.clear(); }
+    else { o.sel.clear(); o.sel.add(o.key); }
+    if (!ev.shiftKey) o.sel.anchor = o.key;
+    o.onSel && o.onSel();
+  };
+  li.ondblclick = (ev) => { if (!touch() && o.onPlay && !ev.target.closest("button, input")) o.onPlay(); };
+  li.oncontextmenu = (ev) => { ev.preventDefault(); popMenu(pointAnchor(ev), trackMenu(t, o.menu)); };
+  if (o.drag) { cover.classList.add("drag"); cover.title = "Drag to reorder"; dragHandle(cover, li, o.dragIndex ?? o.index, o.drag); }
   return li;
 }
 const trackMenu = (t, extra) => [
@@ -425,8 +568,9 @@ const trackMenu = (t, extra) => [
   "-", ["Open on YouTube", () => window.open(ytUrl(t.id), "_blank", "noopener,noreferrer")],
 ];
 const emptyRow = (text) => el("li", { className: "empty" }, text);
+const pointAnchor = (ev) => ({ getBoundingClientRect: () => ({ left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY }) });
 
-// drag & drop on the cover (works with mouse and touch); fn(from, to) with 0-based positions
+// drag & drop on the cover (works with mouse and touch); fn(from, to) with positions in the list
 function dragHandle(handle, li, index, fn) {
   handle.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
@@ -434,6 +578,7 @@ function dragHandle(handle, li, index, fn) {
     const list = li.parentElement;
     const rows = [...list.children];
     const y0 = ev.clientY;
+    const scrollBox = list.closest("#main, #panel, .fs-queue") || $("main");
     let moved = false, target = index, scroller = 0;
     handle.setPointerCapture(ev.pointerId);
     const clear = () => rows.forEach((r) => r.classList.remove("drop-before", "drop-after"));
@@ -446,11 +591,11 @@ function dragHandle(handle, li, index, fn) {
       if (j === -1) j = rows.length;
       target = j > index ? j - 1 : j;
       if (j < rows.length) rows[j].classList.add("drop-before"); else rows[rows.length - 1].classList.add("drop-after");
-      // scroll the page while dragging near its edges
-      const m = $("main").getBoundingClientRect();
+      // scroll while dragging near the edges
+      const m = scrollBox.getBoundingClientRect();
       clearInterval(scroller);
       const dy = e.clientY < m.top + 60 ? -12 : e.clientY > m.bottom - 60 ? 12 : 0;
-      if (dy) scroller = setInterval(() => { $("main").scrollTop += dy; }, 16);
+      if (dy) scroller = setInterval(() => { scrollBox.scrollTop += dy; }, 16);
     };
     const up = () => {
       handle.removeEventListener("pointermove", move);
@@ -468,9 +613,9 @@ function dragHandle(handle, li, index, fn) {
 }
 
 // ----------------------------------------------------------------- popups --
-function closePopup() { $("popup").hidden = true; $("popup").replaceChildren(); }
+function closePopup() { $("popup").hidden = true; $("popup").className = "popup"; $("popup").replaceChildren(); }
 $("popup").onclick = (ev) => { if (ev.target === $("popup")) closePopup(); };
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("popup").hidden) closePopup(); });
+$("popup").oncontextmenu = (ev) => { if (ev.target === $("popup")) { ev.preventDefault(); closePopup(); } };
 function placeMenu(anchor, m) {
   const p = $("popup");
   p.className = "popup";
@@ -479,6 +624,7 @@ function placeMenu(anchor, m) {
   const r = anchor.getBoundingClientRect();
   const w = m.offsetWidth, h = m.offsetHeight;
   m.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+  if (r.right === r.left) m.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
   m.style.top = `${r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6}px`;
 }
 // items: [label, fn(anchor), flag?, current?] or "-"
@@ -492,16 +638,16 @@ function popMenu(anchor, items) {
   }
   placeMenu(anchor, m);
 }
-function ask(title, value, okText) {
+function ask(title, value, okText, maxLength) {
   return new Promise((resolve) => {
     const p = $("popup");
     p.className = "popup modal";
-    const inp = el("input", { value: value || "", maxLength: 60, required: true });
+    const inp = el("input", { value: value || "", maxLength: maxLength || 60 });
     const f = el("form", { className: "box" }, el("h2", {}, title), inp,
       el("div", { className: "row" },
         el("button", { type: "button", className: "ghost", textContent: "Cancel", onclick: () => { closePopup(); resolve(null); } }),
         el("button", { type: "submit", className: "primary", textContent: okText || "OK" })));
-    f.onsubmit = (ev) => { ev.preventDefault(); const v = inp.value.trim(); closePopup(); resolve(v || null); };
+    f.onsubmit = (ev) => { ev.preventDefault(); const v = inp.value.trim(); closePopup(); resolve(v); };
     p.replaceChildren(f);
     p.hidden = false;
     inp.focus();
@@ -512,29 +658,61 @@ function ask(title, value, okText) {
 // ---------------------------------------------------------------- devices --
 // Like Spotify Connect: the computer being controlled is picked in the player bar.
 function renderDevice() {
-  const c = G.computers.find((x) => x.cid === G.pc);
-  $("b-devicon").replaceChildren(icon("devices"));
-  $("b-devname").textContent = c ? c.label : "No computer";
-  $("b-device").classList.toggle("on", !!(c && c.playing));
-  $("b-device").title = c ? `Controlling ${c.label}. Choose a computer` : "Choose a computer";
+  const c = curPc();
+  const label = pcLabel() || (c ? c.label : "");
+  const playing = !!(G.st ? G.st.playing : c && c.playing);
+  $$("[data-act=device]").forEach((b) => {
+    setIcon(b.querySelector(".dev-ic"), c ? pcIcon(G.info && G.info.icon ? G.info : c) : "devices");
+    b.querySelector(".devname").textContent = c ? `Playing on ${label}` : "";
+    b.classList.toggle("on", !!c && playing);
+    b.title = c ? `Controlling ${label}. Choose a computer` : "Choose a computer";
+  });
+  $("np-title").textContent = G.panel === "queue" ? "Queue" : label || "Now playing";
+  $("fs-pc").textContent = label || "No computer";
 }
-$("b-device").onclick = () => {
+const mayRename = (c) => (c.cid === G.pc ? can("settings") : c.role !== "member");
+async function pcCmd(c, body) {
+  try { await call("POST", "/api/web/computer", Object.assign({ cid: c.cid }, body)); return true; }
+  catch (e) { toast(e.message, true); return false; }
+}
+async function renamePc(c) {
+  const n = await ask(`Rename ${c.label}`, c.label, "Rename", 32);
+  if (n === null) return;
+  if (await pcCmd(c, { name: n })) toast(n ? `Renamed to ${n}` : "Name reset");
+}
+function iconGrid(cur, disabled, pick) {
+  return el("div", { className: "icon-grid" }, ...PC_ICONS.map((name) => {
+    const b = el("button", { type: "button", className: name === cur ? "on" : "", title: name, disabled, onclick: () => pick(name) }, icon(name));
+    b.setAttribute("aria-label", `Icon: ${name}`);
+    return b;
+  }));
+}
+function pcIconMenu(anchor, c) {
+  const m = el("div", { className: "menu" }, el("h3", {}, `Icon for ${c.label}`),
+    iconGrid(pcIcon(c), false, (name) => { closePopup(); pcCmd(c, { icon: name }); }));
+  placeMenu(anchor, m);
+}
+function deviceMenu(anchor) {
   const m = el("div", { className: "menu devices" });
   const row = (c, cur) => {
     const status = [c.playing ? "Playing" : "Idle", c.role === "member" ? "" : c.role].filter(Boolean).join(" · ");
-    const b = el("button", { type: "button", className: `dev ${cur ? "cur" : ""}` }, icon(cur ? "devices" : "speaker"),
+    const b = el("button", { type: "button", className: "dev" }, icon(pcIcon(c)),
       el("span", { className: "ellip" }, el("div", { className: "t ellip" }, c.label), el("div", { className: "s" }, status)));
     if (!cur) b.onclick = () => { closePopup(); selectPc(c.cid); toast(`Now controlling ${c.label}`); };
-    return b;
+    const r = el("div", { className: `devrow ${cur ? "cur cur-pc" : ""}` }, b);
+    if (mayRename(c)) r.append(iconBtn("more", `Rename ${c.label}`, (ev) => popMenu(ev.currentTarget, [
+      ["Rename...", () => renamePc(c)], ["Change icon...", (a) => pcIconMenu(a, c)],
+    ])));
+    return r;
   };
-  const cur = G.computers.find((x) => x.cid === G.pc);
+  const cur = curPc();
   const others = G.computers.filter((x) => x.cid !== G.pc);
-  if (cur) m.append(el("h3", {}, "Current computer"), row(cur, true));
+  if (cur) m.append(el("h3", {}, "Current computer"), row(Object.assign({}, cur, { label: pcLabel() || cur.label }), true));
   if (others.length) m.append(el("h3", {}, cur ? "Select another computer" : "Select a computer"), ...others.map((c) => row(c, false)));
   if (!G.computers.length) m.append(el("h3", {}, "Computers"), el("p", { className: "note" }, "No player computer you may control is online."));
   else if (!others.length) m.append(el("p", { className: "note" }, "No other computer you may control is online."));
-  placeMenu($("b-device"), m);
-};
+  placeMenu(anchor, m);
+}
 
 // --------------------------------------------------------------- playback --
 async function playTracks(tracks, mode) {
@@ -545,7 +723,8 @@ async function playTracks(tracks, mode) {
   const old = G.queue.slice();
   const at = mode === "queue" ? G.queue.length : (G.st ? G.st.idx || 0 : 0);
   G.queue.splice(at, 0, ...list.slice(0, 500));
-  guard("queue", old, null);
+  guard("queue", qsig(old), null);
+  guards.queue.old = qsig(old);
   renderAll();
   try {
     for (let i = 0; i < list.length; i += 500) {
@@ -554,6 +733,15 @@ async function playTracks(tracks, mode) {
     toast(mode === "now" ? `Playing ${list.length === 1 ? list[0].title : plural(list.length, "track")}`
       : `${list.length === 1 ? "Track" : plural(list.length, "track")} added ${mode === "next" ? "as next" : "to the queue"}`);
   } catch (_) { /* toast shown */ }
+}
+async function playPlaylist(id, shuffle) {
+  if (!can("queue")) return toast("You may not add tracks on this computer", true);
+  try {
+    const p = G.pl && G.pl.id === id ? G.pl : await call("GET", `/api/web/playlist?id=${enc(id)}`);
+    const tracks = asList(p.tracks);
+    if (!tracks.length) return toast("This playlist is empty", true);
+    playTracks(shuffle ? shuffled(tracks) : tracks, "now");
+  } catch (e) { toast(e.message, true); }
 }
 
 function togglePlay() {
@@ -567,56 +755,250 @@ function togglePlay() {
   renderAll();
   cmdQ({ cmd: "toggle" });
 }
-$("b-play").onclick = togglePlay;
-$("b-next").onclick = () => cmdQ({ cmd: "next" });
-$("b-prev").onclick = () => cmdQ({ cmd: "prev" });
 function setOpt(key, value) {
   if (G.st) { guard(key, G.st[key], value); G.st[key] = value; renderAll(); }
   return cmdQ({ cmd: "set", key, value });
 }
-$("b-shuffle").onclick = () => G.st && setOpt("shuffle", !G.st.shuffle);
-$("b-loop").onclick = () => G.st && setOpt("loop", { off: "all", all: "one", one: "off" }[G.st.loop] || "off");
+function togglePanel(mode) {
+  G.panel = G.panel === mode ? "" : mode;
+  lyr.cur = -2;
+  localStorage.setItem("ccyt_panel", G.panel);
+  renderDevice();
+  renderAll();
+}
+let lastVol = 1;
+function setVolume(v) {
+  if (G.st) { guard("volume", G.st.volume, v); G.st.volume = v; }
+  renderBar();
+  cmdQ({ cmd: "volume", value: v });
+}
+// every control with data-act, wherever it is (bar, full screen player)
+const ACTS = {
+  play: togglePlay,
+  next: () => cmdQ({ cmd: "next" }),
+  prev: () => cmdQ({ cmd: "prev" }),
+  shuffle: () => G.st && setOpt("shuffle", !G.st.shuffle),
+  loop: () => G.st && setOpt("loop", { off: "all", all: "one", one: "off" }[G.st.loop] || "off"),
+  fav: () => { const t = curTrack(); if (t) toggleFav(t); },
+  device: (b) => deviceMenu(b),
+  npv: () => togglePanel("now"),
+  queue: () => {
+    if (G.fs) return openPlayer(G.fs === "queue" ? "cover" : "queue");
+    if (wide()) togglePanel("queue");
+    else location.hash = G.view === "queue" ? "#/home" : "#/queue";
+  },
+  lyrics: () => (G.fs === "lyrics" ? closePlayer() : openPlayer("lyrics", false)),
+  fs: () => (G.fs ? closePlayer() : openPlayer("cover", true)),
+  "fs-lyrics": () => openPlayer(G.fs === "lyrics" ? "cover" : "lyrics"),
+  "fs-queue": () => openPlayer(G.fs === "queue" ? "cover" : "queue"),
+  "fs-exit": () => closePlayer(),
+  mute: () => {
+    const v = (G.st && G.st.volume) || 0;
+    if (v > 0) { lastVol = v; setVolume(0); } else setVolume(lastVol || 1);
+  },
+};
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-act]");
+  if (!b || b.disabled || !ACTS[b.dataset.act]) return;
+  ev.stopPropagation();
+  ACTS[b.dataset.act](b, ev);
+});
 $("b-vote").onclick = async () => {
   try {
     const r = await call("POST", "/api/web/cmd", { cid: G.pc, cmd: "vote" });
     toast(r.skipped ? "Vote passed: skipping" : `Vote counted (${r.count}/${r.need})`);
   } catch (e) { toast(e.message, true); }
 };
-$("b-queue").onclick = () => { location.hash = location.hash === "#/queue" ? "#/now" : "#/queue"; };
-$("b-lyrics").onclick = () => {
-  location.hash = "#/now";
-  setTimeout(() => $("lyrics").closest(".card").scrollIntoView({ behavior: "smooth", block: "start" }), 50);
-};
-$("bar-cover").onclick = () => { location.hash = "#/now"; };
-$("bar-fav").onclick = () => { const t = curTrack(); if (t) toggleFav(t); };
-let seekDrag = false;
-function seekAt(ev) {
+// bar: the cover opens the now playing view (wide screens) or the player; on phones the whole mini bar does
+$("bar-open").addEventListener("click", (ev) => {
+  if (ev.target.closest("button") || phone()) return;
+  if (ev.target.closest("#bar-cover") && wide()) return togglePanel("now");
+  if (ev.target.closest("#bar-cover, #bar-title")) openPlayer("cover", false);
+});
+$("bar").addEventListener("click", (ev) => { if (phone() && !ev.target.closest("button, input")) openPlayer("cover", false); });
+setIcon($("np-close"), "close");
+$("np-close").onclick = () => togglePanel(G.panel);
+$("np-q-open").onclick = () => togglePanel("queue");
+$("np-lyr-open").onclick = () => openPlayer("lyrics", false);
+$("np-lyrics").onclick = () => openPlayer("lyrics", false);
+$("np-cover").onclick = () => openPlayer("cover", true);
+$("np-ttl").onclick = () => openPlayer("cover", false);
+$("np-fav").onclick = () => ACTS.fav();
+
+// progress bars: drag to seek
+let seekDrag = null;
+function seekAt(bar, ev) {
   const s = G.st;
   if (!s || !s.dur || !can("play")) return null;
-  const r = $("progress").getBoundingClientRect();
+  const r = bar.getBoundingClientRect();
   const pos = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * s.dur;
   s.pos = pos;
   G.shownAt = Date.now();
   tick();
   return pos;
 }
-$("progress").addEventListener("pointerdown", (ev) => { seekDrag = true; $("progress").setPointerCapture(ev.pointerId); seekAt(ev); });
-$("progress").addEventListener("pointermove", (ev) => { if (seekDrag) seekAt(ev); });
-$("progress").addEventListener("pointerup", (ev) => { if (!seekDrag) return; seekDrag = false; const p = seekAt(ev); if (p != null) cmdQ({ cmd: "seek", pos: p }); });
+$$(".prog").forEach((bar) => {
+  bar.addEventListener("pointerdown", (ev) => { seekDrag = bar; bar.setPointerCapture(ev.pointerId); seekAt(bar, ev); });
+  bar.addEventListener("pointermove", (ev) => { if (seekDrag === bar) seekAt(bar, ev); });
+  bar.addEventListener("pointerup", (ev) => { if (seekDrag !== bar) return; seekDrag = null; const p = seekAt(bar, ev); if (p != null) cmdQ({ cmd: "seek", pos: p }); });
+});
 let dragVol = false;
-$("volume").oninput = () => { dragVol = true; $("volv").textContent = `${$("volume").value}%`; };
-$("volume").onchange = () => {
-  dragVol = false;
-  const v = $("volume").value / 100;
-  if (G.st) { guard("volume", G.st.volume, v); G.st.volume = v; }
-  cmdQ({ cmd: "volume", value: v });
-};
+$$(".vol").forEach((inp) => {
+  inp.oninput = () => { dragVol = true; $$(".volv").forEach((x) => { x.textContent = `${inp.value}%`; }); $$(".vol").forEach((x) => { if (x !== inp) x.value = inp.value; }); };
+  inp.onchange = () => { dragVol = false; setVolume(inp.value / 100); };
+});
 document.addEventListener("keydown", (ev) => {
   const tag = (ev.target.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "select" || tag === "textarea" || ev.ctrlKey || ev.metaKey || ev.altKey || $("app").hidden) return;
-  if (ev.key === " ") { ev.preventDefault(); $("b-play").click(); }
-  else if (ev.key === "/") { ev.preventDefault(); location.hash = "#/search"; }
+  if (ev.key === "Escape") {
+    if (!$("popup").hidden) return closePopup();
+    if (G.fs) return closePlayer();
+    if (G.qsel.size || G.psel.size) { G.qsel.clear(); G.psel.clear(); sigs.pl = ""; renderAll(); }
+    return;
+  }
+  if (tag === "input" || tag === "select" || tag === "textarea" || ev.ctrlKey || ev.metaKey || ev.altKey || $("app").hidden || !$("popup").hidden) return;
+  if (ev.key === " ") { ev.preventDefault(); togglePlay(); }
+  else if (ev.key === "/") { ev.preventDefault(); closePlayer(); location.hash = "#/search"; }
+  else if (ev.key === "f" || ev.key === "F") { ev.preventDefault(); ACTS.fs(); }
+  else if (ev.key === "Delete" || ev.key === "Backspace") {
+    if (G.view === "queue" && G.qsel.size && can("queue")) { ev.preventDefault(); removeQueue(selItems(G.qsel)); }
+    else if (G.view === "playlist" && G.pl && G.pl.edit && G.psel.size) { ev.preventDefault(); plRemove(selItems(G.psel)); }
+  }
 });
+
+// ----------------------------------------------------- full screen player --
+let fsReal = false, idleTimer = 0;
+function openPlayer(mode, real) {
+  const was = G.fs;
+  G.fs = mode;
+  $("fs").hidden = false;
+  $("fs").classList.toggle("lyrics-mode", mode === "lyrics");
+  $("fs").classList.toggle("queue-mode", mode === "queue");
+  $("fs-cover-mode").hidden = mode !== "cover";
+  $("fs-lyrics").hidden = mode !== "lyrics";
+  $("fs-queue-wrap").hidden = mode !== "queue";
+  if (real && !was && !touch() && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen().then(() => { fsReal = true; }).catch(() => {});
+  }
+  sigs.fsq = ""; sigs.fsl = "";
+  wake();
+  renderAll();
+  if (mode === "lyrics") { lyr.cur = -2; tick(); }
+}
+function closePlayer() {
+  if (!G.fs) return;
+  G.fs = null;
+  $("fs").hidden = true;
+  $("fs").classList.remove("idle");
+  if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  fsReal = false;
+  renderAll();
+}
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && fsReal) { fsReal = false; closePlayer(); }
+});
+setIcon($("fs-close"), "chevDown");
+setIcon($("fs-more"), "more");
+$("fs-close").onclick = closePlayer;
+$("fs-more").onclick = (ev) => {
+  const t = curTrack();
+  if (t) popMenu(ev.currentTarget, trackMenu(t));
+};
+// hide the cursor and the controls when the mouse rests
+function wake() {
+  $("fs").classList.remove("idle");
+  clearTimeout(idleTimer);
+  if (touch()) return;
+  idleTimer = setTimeout(() => { if (G.fs && !$("fs").matches(":has(.fs-ctrl:hover, .fs-top:hover)") && $("popup").hidden) $("fs").classList.add("idle"); }, 3000);
+}
+$("fs").addEventListener("pointermove", wake);
+$("fs").addEventListener("pointerdown", wake);
+
+function renderFs() {
+  if (!G.fs) return;
+  const t = curTrack();
+  setThumb($("fs-cover"), t && t.id, true);
+  setThumb($("fs-mini-cover"), t && t.id);
+  $("fs-title").textContent = t ? t.title : "Nothing playing";
+  $("fs-author").textContent = t ? t.author : (G.info && G.info.online ? "Search for something, or open a playlist." : "");
+  $("fs-mini-title").textContent = t ? t.title : "Nothing playing";
+  $("fs-mini-author").textContent = t ? t.author : "";
+  const id = t ? t.id : "";
+  if ($("fs-blur").dataset.id !== id) {
+    $("fs-blur").dataset.id = id;
+    $("fs-blur").style.backgroundImage = id ? `url("${thumbUrl(id, true)}")` : "none";
+    coverColor(id).then((c) => { if ($("fs-blur").dataset.id === id) $("fs-bg").style.setProperty("--fc", rgb(c)); });
+  }
+  if (G.fs === "queue") {
+    const idx = (G.st && G.st.idx) || 0;
+    const next = G.queue.slice(idx);
+    const sig = JSON.stringify([idx, qsig(next), [...G.favs], can("queue")]);
+    if (sigs.fsq !== sig) {
+      sigs.fsq = sig;
+      $("fs-queue").replaceChildren(...queueRows(next, idx, can("queue")));
+      if (!next.length) $("fs-queue").append(emptyRow("Nothing queued after this track."));
+    }
+  }
+  if (G.fs === "lyrics") loadLyrics(t);
+}
+
+// ------------------------------------------------------------------ lyrics --
+// one loader; the text goes to the card in the now playing view and to the full screen player
+let lyr = { id: null };
+const lyricBoxes = () => [$("np-lyrics"), $("fs-lyrics")];
+const lyricNote = (text) => el("p", { className: "empty" }, text);
+function showLyrics(build) { for (const box of lyricBoxes()) box.replaceChildren(...build()); }
+async function loadLyrics(t) {
+  if (!t) { if (lyr.id !== "") { lyr = { id: "" }; showLyrics(() => [lyricNote("Nothing playing.")]); } return; }
+  if (lyr.id === t.id) return;
+  lyr = { id: t.id, lines: null, cur: -1 };
+  showLyrics(() => [lyricNote("Looking for lyrics...")]);
+  coverColor(t.id).then((c) => { const l = rgb(bright(c)); $("np-lyr-card").style.setProperty("--lc", l); $("fs-bg").style.setProperty("--lc", l); });
+  const dur = (G.st && G.st.dur) || t.duration || "";
+  try {
+    const r = await call("GET", `/api/web/lyrics?id=${enc(t.id)}&title=${enc(t.title || "")}&author=${enc(t.author || "")}&dur=${enc(dur)}`);
+    if (lyr.id !== t.id) return;
+    if (r.synced && r.synced.length) {
+      lyr.lines = r.synced;
+      lyr.cur = -2;
+      showLyrics(() => r.synced.map(([time, line]) => {
+        const p = el("p", { textContent: line || "♪" });
+        if (can("play")) {
+          p.classList.add("click");
+          p.title = fmt(time);
+          p.onclick = (ev) => {
+            if (ev.currentTarget.closest("#np-lyrics")) return; // the card opens the player
+            if (G.st) { G.st.pos = time; G.shownAt = Date.now(); }
+            cmdQ({ cmd: "seek", pos: time });
+          };
+        }
+        return p;
+      }));
+      tickLyrics(curPos());
+    } else if (r.plain) {
+      showLyrics(() => [el("pre", { textContent: r.plain })]);
+    } else {
+      showLyrics(() => [lyricNote("No lyrics found for this track.")]);
+    }
+  } catch (_) {
+    if (lyr.id === t.id) showLyrics(() => [lyricNote("Lyrics could not be loaded.")]);
+  }
+}
+function tickLyrics(pos) {
+  if (!lyr.lines) return;
+  let i = -1;
+  for (let k = 0; k < lyr.lines.length; k++) { if (lyr.lines[k][0] <= pos + 0.3) i = k; else break; }
+  if (i === lyr.cur) return;
+  lyr.cur = i;
+  for (const box of lyricBoxes()) {
+    if (box.closest("[hidden]")) continue;
+    [...box.children].forEach((p, k) => { p.classList.toggle("now", k === i); p.classList.toggle("past", k < i); });
+    const p = box.children[Math.max(0, i)];
+    if (!p) continue;
+    const at = box.id === "fs-lyrics" ? 0.35 : 0.3;
+    box.scrollTop = p.offsetTop - box.clientHeight * at;
+  }
+}
+const lyricsShown = () => G.fs === "lyrics" || (G.panel === "now" && wide() && !$("panel").hidden);
 
 // -------------------------------------------------------------- favorites --
 async function toggleFav(t) {
@@ -633,24 +1015,18 @@ async function toggleFav(t) {
   }
 }
 function renderFavs() {
-  renderFavsBar();
-  renderNow();
+  renderBar();
+  renderPanel();
   renderLists();
-}
-function renderFavsBar() {
-  const t = curTrack();
-  const on = !!t && G.favs.has(t.id);
-  setIcon($("bar-fav"), on ? "heart" : "heartO");
-  $("bar-fav").classList.toggle("fav", on);
-  $("bar-fav").title = on ? "Remove from Favorites" : "Add to Favorites";
-  $("bar-fav").disabled = !t;
 }
 
 // ---------------------------------------------------------------- render --
 const sigs = {};
 function renderAll() {
   renderBar();
-  renderNow();
+  renderPanel();
+  renderFs();
+  renderHome();
   renderLists();
   renderRights();
   renderOptions();
@@ -667,21 +1043,36 @@ function renderBar() {
   $("bar-title").textContent = t ? t.title : "Nothing playing";
   $("bar-author").textContent = t ? t.author : "";
   setThumb($("bar-cover"), t && t.id);
-  setIcon($("b-play"), s.playing ? "pause" : "play");
-  setIcon($("b-prev"), "prev");
-  setIcon($("b-next"), "next");
-  setIcon($("b-shuffle"), "shuffle");
-  setIcon($("b-loop"), s.loop === "one" ? "repeatOne" : "repeat");
-  setIcon($("b-lyrics"), "mic");
-  setIcon($("b-queue"), "queue");
-  if (!$("b-volicon").firstChild) $("b-volicon").append(icon("vol"));
-  $("b-shuffle").classList.toggle("on", !!s.shuffle);
-  $("b-loop").classList.toggle("on", !!s.loop && s.loop !== "off");
-  $("b-loop").title = `Repeat: ${s.loop || "off"}`;
-  $("b-queue").classList.toggle("on", G.view === "queue");
-  $("b-lyrics").classList.toggle("on", G.view === "now");
-  if (!dragVol) { $("volume").value = Math.round((s.volume || 0) * 100); $("volv").textContent = `${$("volume").value}%`; }
-  for (const f of FLAGS) $("app").classList.toggle(`lack-${f}`, !!G.info && !can(f));
+  const fav = !!t && G.favs.has(t.id);
+  const set = (act, name, on, title) => $$(`[data-act="${act}"]`).forEach((b) => {
+    if (name) setIcon(b, name);
+    if (on !== undefined) b.classList.toggle("on", !!on);
+    if (title) { b.title = title; b.setAttribute("aria-label", title); }
+  });
+  set("play", s.playing ? "pause" : "play", undefined, s.playing ? "Pause (space)" : "Play (space)");
+  set("prev", "prev"); set("next", "next");
+  set("shuffle", "shuffle", s.shuffle);
+  set("loop", s.loop === "one" ? "repeatOne" : "repeat", s.loop && s.loop !== "off", `Repeat: ${s.loop || "off"}`);
+  set("lyrics", "mic", G.fs === "lyrics");
+  set("queue", "queue", G.panel === "queue" || G.view === "queue" || G.fs === "queue");
+  set("npv", "npv", G.panel === "now", G.panel === "now" ? "Hide the now playing view" : "Now playing view");
+  set("fs", G.fs ? "fullExit" : "full", undefined, G.fs ? "Exit full screen" : "Full screen (F)");
+  set("fs-lyrics", "mic", G.fs === "lyrics");
+  set("fs-queue", "queue", G.fs === "queue");
+  set("fs-exit", "fullExit");
+  set("mute", (s.volume || 0) === 0 ? "volOff" : "vol");
+  $$('[data-act="fav"]').forEach((b) => {
+    setIcon(b, fav ? "heart" : "heartO");
+    b.classList.toggle("fav", fav);
+    b.title = fav ? "Remove from Favorites" : "Add to Favorites";
+    b.disabled = !t;
+  });
+  if (!dragVol) {
+    const v = Math.round((s.volume || 0) * 100);
+    $$(".vol").forEach((x) => { x.value = v; });
+    $$(".volv").forEach((x) => { x.textContent = `${v}%`; });
+  }
+  for (const f of FLAGS) document.body.classList.toggle(`lack-${f}`, !!G.info && !can(f));
   const v = G.info && G.info.votes;
   const vote = !!G.info && G.info.online && !can("play") && !!s.playing;
   $("b-vote").hidden = !vote;
@@ -689,7 +1080,12 @@ function renderBar() {
     $("b-vote").textContent = `Vote skip ${v.count}/${v.need}`;
     $("b-vote").disabled = !!v.mine;
   }
-  renderFavsBar();
+  // the mini bar on phones takes the colour of the cover
+  const id = t ? t.id : "";
+  if ($("bar").dataset.id !== id) {
+    $("bar").dataset.id = id;
+    coverColor(id).then((c) => { if ($("bar").dataset.id === id) $("bar").style.setProperty("--mc", rgb(c)); });
+  }
   tick();
 }
 
@@ -698,112 +1094,119 @@ function tick() {
   const t = curTrack();
   const pos = curPos();
   const dur = s.dur || (t && t.duration) || 0;
-  $("pos").textContent = fmt(pos);
-  $("dur").textContent = fmt(dur);
-  $("fill").style.width = dur ? `${Math.min(100, (pos / dur) * 100)}%` : "0";
-  if (G.view === "now") tickLyrics(pos);
+  const w = dur ? `${Math.min(100, (pos / dur) * 100)}%` : "0";
+  $$(".t-pos").forEach((x) => { x.textContent = fmt(pos); });
+  $$(".t-dur").forEach((x) => { x.textContent = fmt(dur); });
+  $$(".prog .fill").forEach((x) => { x.style.width = w; });
+  if (lyricsShown()) tickLyrics(pos);
 }
 setInterval(() => { if (G.st && G.st.playing && !$("app").hidden) tick(); }, 250);
 
-// ---------------------------------------------------------- now playing --
-function renderNow() {
-  if (G.view !== "now") return;
+// ------------------------------------------------------ now playing view --
+function renderPanel() {
+  const show = G.panel === "now" || G.panel === "queue";
+  $("panel").hidden = !show;
+  if (!show || !wide()) return;
+  $("np-now").hidden = G.panel !== "now";
+  $("np-queue").hidden = G.panel !== "queue";
+  renderDevice();
   const t = curTrack();
   const s = G.st || {};
-  setThumb($("now-cover"), t && t.id, true);
-  $("now-title").textContent = t ? t.title : "Nothing playing";
-  $("now-author").textContent = t ? t.author : (G.info && G.info.online ? "Search for something, or open a playlist." : "");
-  $("now-pc").textContent = pcLabel() ? `${s.playing ? "Playing" : "Paused"} on ${pcLabel()}` : "";
-  const sig = JSON.stringify([t && t.id, G.favs.has(t && t.id), !!s.playing, can("play"), can("queue")]);
-  if (sigs.nowAct !== sig) {
-    sigs.nowAct = sig;
-    const acts = [];
-    if (t) {
-      const fav = G.favs.has(t.id);
-      const pb = playBtn(s.playing ? "Pause" : "Play", togglePlay, s.playing);
-      pb.disabled = !can("play");
-      acts.push(pb,
-        iconBtn(fav ? "heart" : "heartO", fav ? "Remove from Favorites" : "Add to Favorites", () => toggleFav(t), `lg ${fav ? "fav" : ""}`),
-        iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, [
-          ["Add to playlist...", (b) => addToPlaylistMenu(b, [t])],
-          ["Open on YouTube", () => window.open(ytUrl(t.id), "_blank", "noopener,noreferrer")],
-        ]), "lg"));
-    }
-    $("now-actions").replaceChildren(...acts);
-  }
-  const notes = [];
-  const f = G.info && G.info.follow, fl = (G.info && G.info.followers) || [];
-  if (f) notes.push(`Plays along with ${f.label || "another computer"}.`);
-  else if (fl.length) notes.push(`Playing along: ${fl.map((x) => x.label || "?").join(", ")}.`);
-  const v = G.info && G.info.votes;
-  if (v && v.count) notes.push(`Skip votes: ${v.count} of ${v.need}.`);
-  $("now-note").textContent = notes.join(" ");
-  $("now-note").hidden = !notes.length;
-  // up next
   const idx = s.idx || 0;
-  const next = G.queue.slice(idx, idx + 5);
-  const usig = JSON.stringify([idx, next.map((x) => x.id), [...G.favs].length]);
-  if (sigs.upnext !== usig) {
-    sigs.upnext = usig;
-    $("upnext").replaceChildren(...next.map((x, i) => trackRow(x, { index: idx + i, onPlay: () => jumpTo(idx + i) })));
-    if (!next.length) $("upnext").append(emptyRow("Nothing queued after this track."));
+  if (G.panel === "now") {
+    setThumb($("np-cover"), t && t.id, true);
+    $("np-ttl").textContent = t ? t.title : "Nothing playing";
+    $("np-author").textContent = t ? t.author : (G.info && G.info.online ? "Search for something, or open a playlist." : "");
+    const fav = !!t && G.favs.has(t.id);
+    setIcon($("np-fav"), fav ? "heart" : "heartO");
+    $("np-fav").classList.toggle("fav", fav);
+    $("np-fav").disabled = !t;
+    const notes = [];
+    const f = G.info && G.info.follow, fl = asList(G.info && G.info.followers);
+    if (f) notes.push(`Plays along with ${f.label || "another computer"}.`);
+    else if (fl.length) notes.push(`Playing along: ${fl.map((x) => x.label || "?").join(", ")}.`);
+    const v = G.info && G.info.votes;
+    if (v && v.count) notes.push(`Skip votes: ${v.count} of ${v.need}.`);
+    $("now-note").textContent = notes.join(" ");
+    $("now-note").hidden = !notes.length;
+    $("np-lyr-card").hidden = !t;
+    const next = G.queue.slice(idx, idx + 1);
+    const sig = JSON.stringify([idx, qsig(next), [...G.favs], can("play")]);
+    if (sigs.npnext !== sig) {
+      sigs.npnext = sig;
+      $("np-next").replaceChildren(...next.map((x, i) => trackRow(x, { index: idx + i, onPlay: () => jumpTo(idx + i) })));
+      if (!next.length) $("np-next").append(emptyRow("Nothing queued after this track."));
+    }
+    loadLyrics(t);
+  } else {
+    const next = G.queue.slice(idx);
+    const sig = JSON.stringify([idx, t && t.id, qsig(next), [...G.favs], can("queue"), !!s.playing]);
+    if (sigs.npq !== sig) {
+      sigs.npq = sig;
+      $("npq-now").replaceChildren(t ? trackRow(t, { index: idx - 1, cur: true }) : emptyRow("Nothing playing."));
+      $("npq-list").replaceChildren(...queueRows(next, idx, can("queue")));
+      if (!next.length) $("npq-list").append(emptyRow("Nothing queued after this track."));
+    }
   }
-  loadLyrics(t);
+}
+// compact rows for the tracks after the current one (panel, full screen player)
+function queueRows(next, idx, edit) {
+  return next.map((x, i) => trackRow(x, {
+    index: idx + i, onPlay: () => jumpTo(idx + i),
+    buttons: edit ? [["close", "Remove from the queue", () => removeQueue([[idx + i, x.id]])]] : [],
+    drag: edit ? (f, to) => moveQueue(f + idx, to + idx) : null, dragIndex: i,
+  }));
 }
 
-// lyrics, synced to the position where available
-let lyr = { id: null };
-const lyricNote = (text) => el("p", { className: "empty" }, text);
-async function loadLyrics(t) {
-  const box = $("lyrics");
-  if (!t) { if (lyr.id !== "") { lyr = { id: "" }; box.replaceChildren(lyricNote("Nothing playing.")); } return; }
-  if (lyr.id === t.id) return;
-  lyr = { id: t.id, lines: null };
-  box.replaceChildren(lyricNote("Looking for lyrics..."));
-  const dur = (G.st && G.st.dur) || t.duration || "";
-  try {
-    const r = await call("GET", `/api/web/lyrics?id=${enc(t.id)}&title=${enc(t.title || "")}&author=${enc(t.author || "")}&dur=${enc(dur)}`);
-    if (lyr.id !== t.id) return;
-    if (r.synced && r.synced.length) {
-      lyr.lines = r.synced;
-      lyr.cur = -1;
-      box.replaceChildren(...r.synced.map(([time, line]) => {
-        const p = el("p", { textContent: line || "♪" });
-        if (can("play")) { p.classList.add("click"); p.title = fmt(time); p.onclick = () => { if (G.st) { G.st.pos = time; G.shownAt = Date.now(); } cmdQ({ cmd: "seek", pos: time }); }; }
-        return p;
-      }));
-      tickLyrics(curPos());
-    } else if (r.plain) {
-      box.replaceChildren(el("pre", { textContent: r.plain }));
-    } else {
-      box.replaceChildren(lyricNote("No lyrics found for this track."));
-    }
-  } catch (_) {
-    if (lyr.id === t.id) box.replaceChildren(lyricNote("Lyrics could not be loaded."));
-  }
+// ------------------------------------------------------------------- home --
+function greeting() {
+  const h = new Date().getHours();
+  return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
-function tickLyrics(pos) {
-  if (!lyr.lines) return;
-  let i = -1;
-  for (let k = 0; k < lyr.lines.length; k++) { if (lyr.lines[k][0] <= pos + 0.3) i = k; else break; }
-  if (i === lyr.cur) return;
-  lyr.cur = i;
-  const box = $("lyrics");
-  [...box.children].forEach((p, k) => { p.classList.toggle("now", k === i); p.classList.toggle("past", k < i); });
-  const p = box.children[i];
-  if (p) box.scrollTop = p.offsetTop - box.clientHeight / 2 + p.clientHeight / 2;
+function card(art, name, sub, onOpen, onPlay) {
+  const c = el("div", { className: "pcard", title: name }, el("div", { className: "art" }, art,
+    onPlay ? playBtn("Play", onPlay, false, "float") : null),
+  el("div", { className: "name ellip" }, name), el("div", { className: "s" }, sub));
+  c.onclick = onOpen;
+  return c;
+}
+function renderHome() {
+  if (G.view !== "home") return;
+  $("greet").textContent = G.me ? `${greeting()}, ${G.me}` : greeting();
+  const sig = JSON.stringify([G.playlists, G.history.map((h) => h.id), can("queue")]);
+  if (sigs.home === sig) return;
+  sigs.home = sig;
+  const tiles = G.playlists.slice(0, 8).map((p) => {
+    const t = el("div", { className: "tile", title: plName(p) }, plArt(p), el("span", { className: "ellip" }, plName(p)),
+      playBtn(`Play ${plName(p)}`, () => playPlaylist(p.id), false, "float"));
+    t.onclick = () => { location.hash = `#/playlist/${p.id}`; };
+    return t;
+  });
+  $("quick").replaceChildren(...tiles);
+  $("quick").hidden = !tiles.length;
+  const seen = new Set();
+  const recent = G.history.filter((t) => !seen.has(t.id) && seen.add(t.id)).slice(0, 12);
+  $("recent").replaceChildren(...recent.map((t) => card(thumbBox(t.id, "square"), t.title || t.id, t.author || "",
+    () => playTracks([t], "now"), () => playTracks([t], "now"))));
+  if (!recent.length) $("recent").append(el("p", { className: "empty" }, "Nothing played on this computer since the server started."));
+  $("home-pls").replaceChildren(...G.playlists.map((p) => card(plArt(p), plName(p), p.mine ? `Playlist · ${plural(p.count, "track")}` : `By ${p.owner}`,
+    () => { location.hash = `#/playlist/${p.id}`; }, () => playPlaylist(p.id))));
+  if (!G.playlists.length) $("home-pls").append(el("p", { className: "empty" }, "No playlists yet. Create one in Your Library, import a link, or save the queue."));
 }
 
 // ------------------------------------------------------------------ lists --
 function jumpTo(i) {
   const t = G.queue[i];
   if (!t || !can("play")) return;
-  if (G.st) { guard("idx", G.st.idx, i + 1); G.st.idx = i + 1; G.st.pos = 0; G.shownAt = Date.now(); renderAll(); }
+  if (G.st) {
+    guard("idx", G.st.idx, i + 1); guard("track", G.st.track, t.id);
+    G.st.idx = i + 1; G.st.track = t.id; G.st.pos = 0; G.shownAt = Date.now(); renderAll();
+  }
   cmdQ({ cmd: "jump", index: i + 1, id: t.id });
 }
 function removeQueue(items) {
   // items: [[index0, id]]; optimistic, in descending order like the computer does it
-  const old = G.queue.slice();
+  const old = qsig(G.queue);
   const st = G.st || {};
   const oldIdx = st.idx;
   for (const [i] of items.slice().sort((a, b) => b[0] - a[0])) {
@@ -811,7 +1214,8 @@ function removeQueue(items) {
     if (i + 1 < st.idx) st.idx--;
   }
   if (st.idx > G.queue.length) st.idx = G.queue.length;
-  guard("queue", old, null);
+  guard("queue", null, null);
+  guards.queue.old = old;
   if (G.st) guard("idx", oldIdx, st.idx);
   G.qsel.clear();
   renderAll();
@@ -821,7 +1225,7 @@ function removeQueue(items) {
 function moveQueue(from, to) {
   const t = G.queue[from];
   if (!t) return;
-  const old = G.queue.slice();
+  const old = qsig(G.queue);
   G.queue.splice(from, 1);
   G.queue.splice(to, 0, t);
   const st = G.st;
@@ -832,7 +1236,8 @@ function moveQueue(from, to) {
     else if (f > i && n <= i) st.idx = i + 1;
     guard("idx", oldIdx, st.idx);
   }
-  guard("queue", old, null);
+  guard("queue", null, null);
+  guards.queue.old = old;
   renderAll();
   cmdQ({ cmd: "move", from: from + 1, to: to + 1, id: t.id });
 }
@@ -846,10 +1251,12 @@ function renderLists() {
 
 function renderQueue() {
   const q = G.queue, idx = (G.st && G.st.idx) || 0;
-  const keys = new Set(q.map((t, i) => `${i}|${t.id}`));
-  for (const k of [...G.qsel]) if (!keys.has(k)) G.qsel.delete(k);
-  const sig = JSON.stringify([idx, qsig(q), [...G.qsel], can("queue"), can("play"), [...G.favs]]);
-  $("qcount").textContent = q.length ? `${pcLabel()} · ${plural(q.length, "track")} · ${fmtLong(q.reduce((a, t) => a + (t.duration || 0), 0))}` : pcLabel();
+  const keys = q.map((t, i) => `${i}|${t.id}`);
+  for (const k of [...G.qsel]) if (!keys.includes(k)) G.qsel.delete(k);
+  const t = curTrack();
+  const next = q.slice(idx);
+  const sig = JSON.stringify([idx, qsig(q), [...G.qsel], can("queue"), can("play"), [...G.favs], !!(G.st && G.st.playing)]);
+  $("qcount").textContent = q.length ? `${pcLabel()} · ${plural(next.length, "track")} next · ${fmtLong(next.reduce((a, x) => a + (x.duration || 0), 0))}` : pcLabel();
   $("q-sel").hidden = !G.qsel.size;
   $("q-selcount").textContent = `${G.qsel.size} selected`;
   $("q-clear").disabled = !can("queue") || !q.length;
@@ -857,14 +1264,16 @@ function renderQueue() {
   if (sigs.queue === sig) return;
   sigs.queue = sig;
   const edit = can("queue");
+  $("q-now").replaceChildren(t ? trackRow(t, { index: idx - 1, cur: true }) : emptyRow("Nothing playing."));
+  const nextKeys = next.map((x, i) => `${idx + i}|${x.id}`);
   $("queue").classList.toggle("selecting", G.qsel.size > 0);
-  $("queue").replaceChildren(...q.map((t, i) => trackRow(t, {
-    index: i, cur: i + 1 === idx, key: `${i}|${t.id}`, sel: edit ? G.qsel : null, onSel: renderQueue,
-    onPlay: () => jumpTo(i), playTitle: "Play this track",
-    buttons: edit ? [["close", "Remove from the queue", () => removeQueue([[i, t.id]])]] : [],
-    drag: edit ? moveQueue : null,
+  $("queue").replaceChildren(...next.map((x, i) => trackRow(x, {
+    index: idx + i, key: nextKeys[i], keys: nextKeys, sel: edit ? G.qsel : null, onSel: renderQueue,
+    onPlay: () => jumpTo(idx + i),
+    buttons: edit ? [["close", "Remove from the queue", () => removeQueue([[idx + i, x.id]])]] : [],
+    drag: edit ? (f, to) => moveQueue(f + idx, to + idx) : null, dragIndex: i,
   })));
-  if (!q.length) $("queue").append(emptyRow("The queue is empty. Search for something or play a playlist."));
+  if (!next.length) $("queue").append(emptyRow(q.length ? "Nothing queued after this track." : "The queue is empty. Search for something or play a playlist."));
 }
 const selItems = (set) => [...set].map((k) => { const [i, id] = k.split("|"); return [Number(i), id]; });
 $("q-selrm").onclick = () => removeQueue(selItems(G.qsel));
@@ -872,7 +1281,8 @@ $("q-selnone").onclick = () => { G.qsel.clear(); renderQueue(); };
 $("q-selpl").onclick = (ev) => addToPlaylistMenu(ev.currentTarget, selItems(G.qsel).map(([i]) => G.queue[i]).filter(Boolean));
 $("q-clear").onclick = () => {
   if (!confirm("Remove all tracks from the queue?")) return;
-  guard("queue", G.queue, null);
+  guard("queue", null, null);
+  guards.queue.old = qsig(G.queue);
   G.queue = [];
   renderAll();
   cmdQ({ cmd: "clear" });
@@ -884,12 +1294,12 @@ $("q-save").onclick = async () => {
 
 function renderHistory() {
   if (G.view !== "history") return;
-  $("h-sub").textContent = pcLabel() ? `Recently played on ${pcLabel()}` : "";
+  $("h-sub").textContent = pcLabel() ? `On ${pcLabel()}` : "";
   const sig = JSON.stringify([G.history.map((h) => h.id + h.t), [...G.favs]]);
   if (sigs.history === sig) return;
   sigs.history = sig;
   $("history").replaceChildren(...G.history.map((t, i) => trackRow(t, {
-    index: i, onPlay: () => playTracks([t], "now"), playTitle: "Play now", durText: t.t ? ago(t.t) : null,
+    index: i, onPlay: () => playTracks([t], "now"), durText: t.t ? ago(t.t) : null,
     buttons: [["addq", "Add to queue", () => playTracks([t], "queue")]],
   })));
   if (!G.history.length) $("history").append(emptyRow("Nothing played yet since the server started."));
@@ -907,7 +1317,7 @@ $("q").addEventListener("input", () => {
     try {
       const r = await call("GET", `/api/web/suggest?q=${enc(q)}`);
       if (n !== sugReq || document.activeElement !== $("q")) return;
-      showSuggest(r.suggestions || []);
+      showSuggest(asList(r.suggestions));
     } catch (_) { /* ignore */ }
   }, 120);
 });
@@ -929,7 +1339,7 @@ $("q").addEventListener("keydown", (ev) => {
     else sugIdx = sugIdx - 1 < -1 ? items.length - 1 : sugIdx - 1;
     items.forEach((li, i) => li.classList.toggle("sel", i === sugIdx));
     if (sugIdx >= 0) $("q").value = items[sugIdx].textContent;
-  } else if (ev.key === "Escape") { $("suggest").hidden = true; }
+  } else if (ev.key === "Escape") { ev.stopPropagation(); $("suggest").hidden = true; }
 });
 $("q").addEventListener("blur", () => setTimeout(() => { $("suggest").hidden = true; }, 100));
 $("f-search").onsubmit = (ev) => {
@@ -949,7 +1359,7 @@ async function doSearch(q) {
   try {
     const r = await call("GET", `/api/web/search?q=${enc(q)}`);
     if (n !== searchN) return;
-    G.results = r.results || [];
+    G.results = asList(r.results);
     G.resultsKind = r.kind;
     G.resultsQ = q;
     sigs.results = "";
@@ -961,7 +1371,7 @@ async function doSearch(q) {
       msg($("search-msg"), `${plural(G.results.length, "track")} so far, loading the rest...`);
       const rest = await call("GET", `/api/web/search?more=${enc(more)}`);
       if (n !== searchN) return;
-      G.results = G.results.concat(rest.results || []);
+      G.results = G.results.concat(asList(rest.results));
       more = rest.more;
       renderResults();
     }
@@ -974,6 +1384,7 @@ function renderResults() {
   const sig = JSON.stringify([list.map((t) => t.id), [...G.favs], can("queue")]);
   const link = G.resultsKind === "link";
   $("search-head").hidden = !list.length;
+  $("results-wrap").hidden = !list.length;
   $("search-title").textContent = link ? `${plural(list.length, "track")} from the link` : `Results for "${G.resultsQ || ""}"`;
   if (sigs.results === sig) return;
   sigs.results = sig;
@@ -990,7 +1401,7 @@ function renderResults() {
   }
   $("search-actions").replaceChildren(...acts);
   $("results").replaceChildren(...list.map((t, i) => trackRow(t, {
-    index: i, onPlay: () => playTracks([t], "now"), playTitle: "Play now",
+    index: i, onPlay: () => playTracks([t], "now"),
     buttons: [["next1", "Play next", () => playTracks([t], "next")], ["addq", "Add to queue", () => playTracks([t], "queue")]],
   })));
 }
@@ -1005,7 +1416,7 @@ const groupName = (id) => (G.groups.find((g) => g.id === id) || { name: "group" 
 const shareLabel = (p) => p.fav ? "Favorites" : p.share === "public" ? "Public" : p.share === "private" ? "Private" : `Shared with @${groupName(p.share.slice(2))}`;
 const plName = (p) => (p.fav ? "Favorites" : p.name);
 function plArt(p, cls) {
-  if (p.fav) { const d = el("div", { className: `thumb square fav ${cls || ""}` }, icon("heart")); return d; }
+  if (p.fav) return el("div", { className: `thumb square fav ${cls || ""}` }, icon("heart"));
   return thumbBox(p.cover, `square ${p.cover ? "" : "mix"} ${cls || ""}`);
 }
 function renderPlaylists() {
@@ -1016,19 +1427,17 @@ function renderPlaylists() {
   $("side-pls").replaceChildren(...G.playlists.map((p) => {
     const li = el("li", { title: plName(p), className: G.view === "playlist" && curId === p.id ? "sel" : "" }, plArt(p),
       el("div", { className: "ellip" }, el("div", { className: "t ellip" }, plName(p)),
-        el("div", { className: "s ellip" }, `${p.mine ? "Playlist" : p.owner} · ${plural(p.count, "track")}`)));
+        el("div", { className: "s ellip" }, `${p.fav ? "Playlist" : p.mine ? "Playlist" : `By ${p.owner}`} · ${plural(p.count, "track")}`)));
     li.onclick = () => { location.hash = `#/playlist/${p.id}`; };
+    li.oncontextmenu = (ev) => { ev.preventDefault(); popMenu(pointAnchor(ev), [["Play", () => playPlaylist(p.id), "queue"], ["Shuffle play", () => playPlaylist(p.id, true), "queue"]]); };
     return li;
   }));
-  if (!G.playlists.length) $("side-pls").append(el("li", { className: "empty" }, "No playlists yet"));
-  $("pl-grid").replaceChildren(...G.playlists.map((p) => {
-    const c = el("div", { className: "pl-card", title: plName(p) }, plArt(p),
-      el("div", { className: "name ellip" }, plName(p)),
-      el("div", { className: "s ellip" }, `${plural(p.count, "track")} · ${p.mine ? shareLabel(p) : `by ${p.owner}`}`));
-    c.onclick = () => { location.hash = `#/playlist/${p.id}`; };
-    return c;
-  }));
-  if (!G.playlists.length) $("pl-grid").append(el("p", { className: "note" }, "No playlists yet. Create one, import a link, or save the queue."));
+  if (!G.playlists.length) $("side-pls").append(el("li", { className: "empty" }, "Create your first playlist with +"));
+  $("pl-grid").replaceChildren(...G.playlists.map((p) => card(plArt(p), plName(p),
+    `${plural(p.count, "track")} · ${p.mine ? shareLabel(p) : `by ${p.owner}`}`, () => { location.hash = `#/playlist/${p.id}`; }, () => playPlaylist(p.id))));
+  if (!G.playlists.length) $("pl-grid").append(el("p", { className: "empty" }, "No playlists yet. Create one, import a link, or save the queue."));
+  sigs.home = "";
+  renderHome();
 }
 async function createPlaylist(name, tracks, open) {
   try {
@@ -1039,7 +1448,7 @@ async function createPlaylist(name, tracks, open) {
   } catch (e) { toast(e.message, true); return null; }
 }
 $("pl-new").onclick = $("side-newpl").onclick = async () => {
-  const name = await ask("New playlist", "", "Create");
+  const name = await ask("Create playlist", `My playlist #${G.playlists.filter((p) => p.mine && !p.fav).length + 1}`, "Create");
   if (name) createPlaylist(name, []);
 };
 setIcon($("side-newpl"), "plus");
@@ -1065,11 +1474,11 @@ $("f-import").onsubmit = async (ev) => {
   try {
     const r = await call("GET", `/api/web/search?q=${enc(url)}`);
     if (r.kind !== "link") throw new Error("That is not a playlist, album or video link");
-    let tracks = r.results || [], more = r.more;
+    let tracks = asList(r.results), more = r.more;
     while (more) {
       msg($("imp-msg"), `${plural(tracks.length, "track")} so far...`);
       const rest = await call("GET", `/api/web/search?more=${enc(more)}`);
-      tracks = tracks.concat(rest.results || []);
+      tracks = tracks.concat(asList(rest.results));
       more = rest.more;
     }
     if (!tracks.length) throw new Error("No tracks found");
@@ -1087,6 +1496,7 @@ async function openPlaylist(id) {
   try {
     const p = await call("GET", `/api/web/playlist?id=${enc(id)}`);
     if (n !== plReq || G.view !== "playlist") return;
+    p.tracks = asList(p.tracks);
     G.pl = p;
     sigs.pl = "";
     renderPlDetail();
@@ -1120,18 +1530,21 @@ function renderPlDetail() {
   if (G.view !== "playlist") return;
   const p = G.pl;
   if (!p) { $("pl-name").textContent = "Loading..."; $("pl-tracks").replaceChildren(); $("pl-actions").replaceChildren(); $("pl-info").textContent = ""; $("pl-sel").hidden = true; return; }
-  const tracks = p.tracks || [];
-  const keys = new Set(tracks.map((t, i) => `${i}|${t.id}`));
-  for (const k of [...G.psel]) if (!keys.has(k)) G.psel.delete(k);
+  const tracks = p.tracks;
+  const keys = tracks.map((t, i) => `${i}|${t.id}`);
+  for (const k of [...G.psel]) if (!keys.includes(k)) G.psel.delete(k);
   $("pl-sel").hidden = !G.psel.size;
   $("pl-selcount").textContent = `${G.psel.size} selected`;
-  const sig = JSON.stringify([p, [...G.psel], [...G.favs], can("queue"), G.groups.map((g) => [g.id, g.name])]);
+  const cur = curTrack();
+  const sig = JSON.stringify([p, [...G.psel], [...G.favs], can("queue"), G.groups.map((g) => [g.id, g.name]), cur && cur.id, !!(G.st && G.st.playing)]);
   if (sigs.pl === sig) return;
   sigs.pl = sig;
   $("pl-art").replaceWith(Object.assign(plArt(p, "hero-art"), { id: "pl-art" }));
+  if (p.fav) setPage([120, 28, 40]); else if (sigs.plColor !== p.cover + p.id) { sigs.plColor = p.cover + p.id; setPageFrom(p.cover); }
   $("pl-kind").textContent = p.fav ? "Playlist" : `Playlist · ${shareLabel(p)}`;
   $("pl-name").textContent = plName(p);
-  $("pl-info").textContent = `${p.owner} · ${plural(tracks.length, "track")} · ${fmtLong(p.duration)}`;
+  $("top-title").textContent = plName(p);
+  $("pl-info").replaceChildren(el("b", {}, p.owner), ` · ${plural(tracks.length, "track")}, ${fmtLong(p.duration)}`);
   const off = !tracks.length || !can("queue");
   const pb = playBtn("Play", () => playTracks(tracks, "now"));
   const sh = iconBtn("shuffle", "Shuffle play", () => playTracks(shuffled(tracks), "now"), "lg");
@@ -1139,11 +1552,13 @@ function renderPlDetail() {
   $("pl-actions").replaceChildren(pb, sh, iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, plMenu(p)), "lg"));
   $("pl-tracks").classList.toggle("selecting", G.psel.size > 0);
   $("pl-tracks").replaceChildren(...tracks.map((t, i) => trackRow(t, {
-    index: i, key: `${i}|${t.id}`, sel: p.edit ? G.psel : null, onSel: () => { sigs.pl = ""; renderPlDetail(); },
-    onPlay: () => playTracks(tracks.slice(i), "now"), playTitle: "Play from here",
+    index: i, key: keys[i], keys, sel: G.psel, cur: !!cur && cur.id === t.id,
+    onSel: () => { sigs.pl = ""; renderPlDetail(); },
+    onPlay: () => playTracks(tracks.slice(i), "now"),
     buttons: p.edit ? [["close", "Remove from the playlist", () => plRemove([[i, t.id]])]] : [],
     drag: p.edit ? plMove : null,
   })));
+  $("pl-selrm").hidden = !p.edit;
   if (!tracks.length) $("pl-tracks").append(emptyRow("This playlist is empty. Add tracks with the … menu in search results, the queue or the history."));
 }
 $("pl-selrm").onclick = () => plRemove(selItems(G.psel));
@@ -1172,14 +1587,13 @@ const CC_COLORS = {
   pink: "#f2b2cc", gray: "#7f7f7f", lightGray: "#b5b5b5", cyan: "#4c99b2", purple: "#b266e5", blue: "#3366cc",
   brown: "#7f664c", green: "#57a64e", red: "#cc4c4c", black: "#444",
 };
-const FLAGS = ["play", "queue", "volume", "settings", "ingame", "manage"];
 const PRESETS = {
   listener: ["play", "volume"], dj: ["play", "queue", "volume", "ingame"],
   trusted: ["play", "queue", "volume", "settings", "ingame"], admin: FLAGS,
 };
 // switches: on unless the computer says false for "lyrics", on only when true for the rest
 const switchOn = (s, k) => (k === "lyrics" ? s.lyrics !== false : !!s[k]);
-document.querySelectorAll(".switch[data-k]").forEach((b) => {
+$$(".switch[data-k]").forEach((b) => {
   b.setAttribute("role", "switch");
   b.setAttribute("aria-label", b.closest(".setting").querySelector(".label").textContent);
   b.onclick = () => G.st && setOpt(b.dataset.k, !switchOn(G.st, b.dataset.k));
@@ -1198,6 +1612,13 @@ const setQuiet = () => {
 };
 $("o-qfrom").onchange = setQuiet;
 $("o-qto").onchange = setQuiet;
+$("f-pcname").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const c = curPc();
+  if (!c) return;
+  const n = $("o-pcname").value.trim();
+  if (await pcCmd(c, { name: n })) { toast(n ? `Renamed to ${n}` : "Name reset"); $("o-pcname").blur(); }
+};
 
 function selectValue(sel, v) {
   // keeps values set in-game that are not in the list
@@ -1210,11 +1631,20 @@ function renderOptions() {
   $("s-sub").textContent = pcLabel() ? `For ${pcLabel()}` : "";
   const ready = s.online && s.crossfade !== undefined;
   const allowed = can("settings");
-  document.querySelectorAll('[data-view="settings"] input, [data-view="settings"] select, [data-view="settings"] button')
+  $$('[data-view="settings"] input, [data-view="settings"] select, [data-view="settings"] button')
     .forEach((x) => { x.disabled = !ready || !allowed; });
   if (!ready) return;
   const focus = document.activeElement;
-  document.querySelectorAll(".switch[data-k]").forEach((b) => b.setAttribute("aria-checked", String(switchOn(s, b.dataset.k))));
+  // this computer: name and icon
+  if (focus !== $("o-pcname")) $("o-pcname").value = pcLabel();
+  const ic = pcIcon(G.info);
+  const isig = JSON.stringify([ic, allowed]);
+  if ($("o-pcicon").dataset.sig !== isig) {
+    $("o-pcicon").dataset.sig = isig;
+    const c = curPc();
+    $("o-pcicon").replaceChildren(...iconGrid(ic, !allowed, (name) => c && pcCmd(c, { icon: name })).children);
+  }
+  $$(".switch[data-k]").forEach((b) => b.setAttribute("aria-checked", String(switchOn(s, b.dataset.k))));
   // multiroom: play along with another computer (same track, same position)
   const f = G.info && G.info.follow;
   const others = G.computers.filter((c) => c.cid !== G.pc);
@@ -1224,7 +1654,7 @@ function renderOptions() {
   const fsig = opts.map((o) => o.value + o.textContent).join("|");
   if (focus !== $("o-follow") && $("o-follow").dataset.sig !== fsig) { $("o-follow").replaceChildren(...opts); $("o-follow").dataset.sig = fsig; }
   if (focus !== $("o-follow")) $("o-follow").value = f ? f.cid : "";
-  const fl = (G.info && G.info.followers) || [];
+  const fl = asList(G.info && G.info.followers);
   $("o-followers").textContent = fl.length ? `Playing along with this computer: ${fl.map((x) => x.label || "?").join(", ")}. Their controls act on this one.` :
     f ? "Controls here act on the computer it plays along with. Volume stays separate." : "Play the same music in sync on several computers, e.g. in different bases";
   if (focus !== $("o-crossfade")) selectValue($("o-crossfade"), s.crossfade);
@@ -1335,7 +1765,7 @@ function renderRights() {
   $("rights").hidden = !canSee;
   if (!canSee) { $("r-sub").textContent = ""; return; }
   const open = r.role === "open";
-  const flags = r.flags || [];
+  const flags = asList(r.flags);
   const canManage = !open && flags.includes("manage");
   const boss = r.role === "owner" || r.role === "admin";
   $("r-open").hidden = !open;
@@ -1343,12 +1773,12 @@ function renderRights() {
   $("r-table").hidden = open;
   $("r-sub").textContent = `On ${r.label || "this computer"} · ` + (open ? "unclaimed" : r.role === "owner" ? "you own it" :
     r.role === "admin" ? `owner ${r.owner || "-"}, you are a server admin` : `owner ${r.owner || "-"}, you may: ${flags.join(", ") || "nothing"}`);
-  const sig = JSON.stringify([r.role, r.owner, r.rules, flags, G.groups.map((g) => [g.id, g.name, g.color])]);
+  const rules = asList(r.rules);
+  const sig = JSON.stringify([r.role, r.owner, rules, flags, G.groups.map((g) => [g.id, g.name, g.color])]);
   if ($("r-table").dataset.sig === sig) return;
   $("r-table").dataset.sig = sig;
   const rows = [];
   if (r.owner) rows.push(ruleRow({ who: r.owner, label: `${r.owner} (owner)`, owner: true, allow: [], deny: [] }, false, false));
-  const rules = r.rules || [];
   const everyone = rules.find((x) => x.who === "everyone") || { who: "everyone", label: "everyone", allow: [], deny: [] };
   const mine = (x) => [...x.allow, ...x.deny].every((f) => flags.includes(f));
   rows.push(ruleRow(everyone, canManage, false));
@@ -1427,5 +1857,8 @@ $("f-group").onsubmit = (ev) => {
   $("g-name").value = "";
   if (name) groupCmd({ action: "create", name, color: $("g-color").value });
 };
+
+// layout changes (window size) switch between panel and pages
+matchMedia("(min-width: 1181px)").addEventListener("change", () => { sigs.npnext = ""; sigs.npq = ""; renderAll(); });
 
 start();

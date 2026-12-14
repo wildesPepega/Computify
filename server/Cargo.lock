@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "ccyt-server"
-version = "1.8.2"
+version = "1.9.0"
 dependencies = [
  "anyhow",
  "axum",

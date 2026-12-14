@@ -49,18 +49,42 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 ## Web dashboard
 
-Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. The layout is like Spotify: on the left the pages and your playlists; at the bottom a player bar with cover, controls, progress, volume and a heart for Favorites. The computer you control is picked in the player bar (devices button, like Spotify Connect); the list shows every online computer you may control. On phones the left side becomes a menu and the pages move to a bar at the bottom.
+Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. It works like a desktop music app:
 
-- **Live:** the page gets every change at once (Server-Sent Events). The computers report changes immediately, and a click shows its result before the computer confirms it (if the computer refuses, the page goes back).
-- **Now playing:** big cover, synced **lyrics** (from [lrclib.net](https://lrclib.net); click a line to jump there) and what comes next.
-- **Search:** suggestions while you type. Searches go straight to YouTube's own search API (well under a second); if that fails, yt-dlp is used (`CCYT_FAST_SEARCH=0` always uses yt-dlp). Links show their tracks with *Play all*, *Add all to queue* and *Save as playlist*.
-- **Queue:** drag a cover to reorder, tick tracks to remove or save several at once, click a track to play it.
-- **Playlists** are stored on the server (`playlists.json` next to `web.json`, or `CCYT_PLAYLIST_FILE`). Create them, import a YouTube/Spotify/Deezer playlist or album link, save the queue, add tracks with the ⋮ menu, reorder by dragging. Play or append them on any computer, also in-game (options menu, *Playlists*). A playlist is private, public (everyone signed in may play it) or shared with a group (its members may also edit it). The heart puts a track into your own *Favorites*.
-- **History:** the last 100 tracks of each computer (kept until the server restarts).
-- **Skip votes:** players without the *play* right can vote to skip; at `skipvotes` votes (default 2, *Settings*) the track is skipped.
-- **Alarms** (*Settings*): play a playlist at a time on chosen weekdays (Minecraft server clock), optionally with its own volume. Up to 10 per computer.
-- **Lyrics on big monitors:** the big now-playing layout shows the current line under the title (`ytplayer.lyrics`, on by default). Only title, artist and duration of the track are sent to lrclib.net.
-- Keys: space = play/pause, `/` = search.
+- **Layout:**
+  - On the left are Home, Search and *Your Library*, a list of your playlists. The library can be folded to a narrow rail of covers.
+  - In the middle are the pages.
+  - On the right is the *now playing view*: big cover, a lyrics card and the next track. The queue button shows the queue there instead.
+  - At the bottom is the player bar.
+- **Computers:** the computer you control is picked in the player bar with the devices button. The list shows every online computer you may control.
+  - Give each computer a **name and an icon** with its ⋮ menu or in *Settings → This computer*. This needs the *settings* right.
+  - The name is kept on the server. Leave it empty to use the computer's own label.
+- **Full screen player** (the button at the bottom right, or the key `F`):
+  - Big cover on a blurred background, with all controls.
+  - It switches to synced **lyrics** (click a line to jump there) or to the queue.
+  - Esc closes it. When the mouse rests, the controls fade out.
+- **Phones:** a mini player sits above the bottom navigation. Tap it for the full screen player, which is the Now playing screen. The library becomes a menu.
+- **Live:** the page gets every change at once (Server-Sent Events). The computers report changes immediately. A click shows its result before the computer confirms it; if the computer refuses, the page goes back.
+- **Home:** quick tiles for your playlists, recently played tracks, and all playlists. Hover a tile and press play to start it.
+- **Search:**
+  - Suggestions appear while you type.
+  - Searches go straight to YouTube's own search API (well under a second). If that fails, yt-dlp is used; `CCYT_FAST_SEARCH=0` always uses yt-dlp.
+  - Links show their tracks with *Play all*, *Add all to queue* and *Save as playlist*.
+- **Track lists:**
+  - Double-click a track to play it, or tap it on touch screens.
+  - Click to select it. Ctrl or Shift click selects more; Delete removes the selected tracks.
+  - Right-click (or ⋮) gives the track menu. Drag a cover to reorder.
+- **Playlists** are stored on the server, in `playlists.json` next to `web.json` (or `CCYT_PLAYLIST_FILE`).
+  - Create them, import a YouTube, Spotify or Deezer playlist or album link, or save the queue.
+  - Add tracks with the ⋮ menu and reorder them by dragging.
+  - Play or append them on any computer, also in-game (options menu, *Playlists*). The page header takes the colour of the cover.
+  - A playlist is private, public (everyone signed in may play it) or shared with a group (its members may also edit it).
+  - The heart puts a track into your own *Favorites*.
+- **Recently played:** the last 100 tracks of each computer, kept until the server restarts.
+- **Skip votes:** players without the *play* right can vote to skip. At `skipvotes` votes (default 2, set in *Settings*) the track is skipped.
+- **Alarms** (*Settings*): play a playlist at a set time on chosen weekdays (Minecraft server clock), optionally with its own volume. Up to 10 per computer.
+- **Lyrics on big monitors:** the big now-playing layout shows the current line under the title (`ytplayer.lyrics`, on by default). Only the title, artist and duration of the track are sent to lrclib.net.
+- **Keys:** space = play/pause, `/` = search, `F` = full screen player, Esc = close.
 
 **Sign-in without passwords** (needs [Advanced Peripherals](https://www.curseforge.com/minecraft/mc-mods/advanced-peripherals)):
 
@@ -145,7 +169,7 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/lyrics?id=..&title=..&author=..&dur=..` | Lyrics from lrclib.net: `{"synced":[[seconds,line]]\|null,"plain":..}` (cached 1 h). |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
 
-The dashboard uses `/api/web/*` with its session cookie: `events?cid=` (Server-Sent Events `computers`, `state`, `queue`, `groups`, `playlists`, `history`, each with the same JSON as the matching GET), `computers`, `state`, `history`, `search`, `suggest`, `lyrics`, `playlists` (GET list, POST `create`/`rename`/`delete`/`share`/`add`/`remove`/`move`/`fav`), `playlist?id=`, `groups`, `cmd`. Commands for `cmd`: `toggle`, `next`, `prev`, `seek`, `jump`, `volume`, `add` (`mode` `now`/`next`/`queue`), `remove`, `removemany`, `move`, `clear`, `set`, `alarm`, `follow`, `vote`, `perm`. Computers ask the control socket for `{"type":"playlists"}` and `{"type":"playlist","id":..}`.
+The dashboard uses `/api/web/*` with its session cookie: `events?cid=` (Server-Sent Events `computers`, `state`, `queue`, `groups`, `playlists`, `history`, each with the same JSON as the matching GET), `computers`, `state`, `history`, `search`, `suggest`, `lyrics`, `playlists` (GET list, POST `create`/`rename`/`delete`/`share`/`add`/`remove`/`move`/`fav`), `playlist?id=`, `groups`, `cmd`, `computer` (POST `{cid, name, icon}`: name up to 32 characters, "" = the computer's own label; icon one of `speaker`, `tv`, `home`, `bed`, `kitchen`, `music`, `party`, `work`, `tree`, `castle`, `boat`, `pickaxe`; needs the settings right). Commands for `cmd`: `toggle`, `next`, `prev`, `seek`, `jump`, `volume`, `add` (`mode` `now`/`next`/`queue`), `remove`, `removemany`, `move`, `clear`, `set`, `alarm`, `follow`, `vote`, `perm`. Computers ask the control socket for `{"type":"playlists"}` and `{"type":"playlist","id":..}`.
 
 If a token is set, every `/api` call needs `?key=<token>` or the `X-CCYT-Key` header.
 
