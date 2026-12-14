@@ -103,6 +103,11 @@ Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. It works like a 
 3. The **Chat Box** sends the code privately to you, nobody else sees it (Advanced Peripherals 0.7 and 0.8 are supported). Without a Chat Box the code is shown on the computer's screens for a minute (anyone looking at the screen can read it).
 4. Enter the code. You stay signed in for 30 days.
 
+**Password and passkeys** (after signing in once with a code): in *Settings → Sign-in* you can set a password (8 to 128 characters, stored as an Argon2id hash) and add passkeys (up to 10). The login page then offers *Sign in with a password* and *Sign in with a passkey*.
+- Passkeys need a secure page: an HTTPS reverse proxy with `CCYT_TRUST_PROXY=1` (the server takes the host from `Host` and the scheme from `X-Forwarded-Proto`), or `localhost`.
+- Over plain HTTP a password crosses the network readable; the dashboard warns about it.
+- Failed password and passkey logins count against rate limits per IP and per name.
+
 **Rights** work like Discord roles. Every player computer can have an **owner** (may do everything) and **rules**. A rule is for *everyone*, a **group** or one player and allows (✓) or denies (✕) single rights:
 
 | Right | Allows |
@@ -141,7 +146,7 @@ Variables:
 |---|---|
 | `CCYT_TOKEN` | Optional API key. If set, the client must use `ytplayer <url> <key>`. |
 | `AUTO_UPDATE` | `1` installs new ccyt-server releases from GitHub by itself (on start and every 6 hours, only while nothing plays). The binary is checked against the release's SHA-256 file. The in-game client updates itself from the server on its next start. |
-| `CCYT_DB_FILE` | SQLite database (default `ccyt.db` next to `web.json`): still video results, history and the last player state of every computer (sign-in data from a later version). If it cannot be opened, the server runs without saving these. |
+| `CCYT_DB_FILE` | SQLite database (default `ccyt.db` next to `web.json`): still video results, history, the last player state of every computer, passwords and passkeys. If it cannot be opened, the server runs without saving these. |
 | `CCYT_CACHE_MB` | Disk cache for songs and videos in `cache/` (default 2048 MB, `0` = off). Cached tracks start without yt-dlp and seek instantly; the least recently played are deleted first, except the tracks of downloaded playlists. |
 | `AUTO_UPDATE_YTDLP` | The server installs the yt-dlp onedir build into `bin/yt-dlp-dir` itself and, with this set to `1`, checks for updates on start and every 12 hours (recommended). |
 | `CCYT_COOKIES` | Path to a `cookies.txt`. Needed when YouTube says *"Sign in to confirm you're not a bot"*, which often happens on datacenter IPs. |
@@ -180,7 +185,7 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/lyrics?id=..&title=..&author=..&dur=..` | Lyrics from lrclib.net: `{"synced":[[seconds,line]]\|null,"plain":..}` (cached 1 h). |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
 
-The dashboard uses `/api/web/*` with its session cookie: `events?cid=` (Server-Sent Events `computers`, `state`, `queue`, `groups`, `playlists`, `history`, each with the same JSON as the matching GET), `computers`, `state`, `history`, `search`, `suggest`, `lyrics`, `playlists` (GET list, POST `create`/`rename`/`delete`/`share`/`add`/`remove`/`move`/`fav`/`offline` (`{id, on}`: download)), `playlist?id=` (with `cached`, `unique`, `failed` and `cache_full` for the download state), `groups`, `cmd`, `computer` (POST `{cid, name, icon}`: name up to 32 characters, "" = the computer's own label; icon one of `speaker`, `tv`, `home`, `bed`, `kitchen`, `music`, `party`, `work`, `tree`, `castle`, `boat`, `pickaxe`; needs the settings right). Commands for `cmd`: `toggle`, `next`, `prev`, `seek`, `jump`, `volume`, `add` (`mode` `now`/`next`/`queue`), `remove`, `removemany`, `move`, `clear`, `set`, `alarm`, `follow`, `vote`, `perm`. Computers ask the control socket for `{"type":"playlists"}`, `{"type":"playlist","id":..}` and, once after starting with an empty queue, `{"type":"restore"}` (answer: `{"type":"restore", queue, idx, pos, playing, shuffle, loop, autoplay, volume}`, or only the type when nothing is saved).
+The dashboard uses `/api/web/*` with its session cookie: `events?cid=` (Server-Sent Events `computers`, `state`, `queue`, `groups`, `playlists`, `history`, each with the same JSON as the matching GET), `computers`, `state`, `history`, `search`, `suggest`, `lyrics`, `playlists` (GET list, POST `create`/`rename`/`delete`/`share`/`add`/`remove`/`move`/`fav`/`offline` (`{id, on}`: download)), `playlist?id=` (with `cached`, `unique`, `failed` and `cache_full` for the download state), `groups`, `cmd`, `password` (POST `{password}`, `null` removes it), `login/password` (POST `{player, password}`), `signin` (GET: password set, passkeys), `passkey/register/start`, `passkey/register/finish`, `passkey/login/start`, `passkey/login/finish`, `passkey/remove`, `computer` (POST `{cid, name, icon}`: name up to 32 characters, "" = the computer's own label; icon one of `speaker`, `tv`, `home`, `bed`, `kitchen`, `music`, `party`, `work`, `tree`, `castle`, `boat`, `pickaxe`; needs the settings right). Commands for `cmd`: `toggle`, `next`, `prev`, `seek`, `jump`, `volume`, `add` (`mode` `now`/`next`/`queue`), `remove`, `removemany`, `move`, `clear`, `set`, `alarm`, `follow`, `vote`, `perm`. Computers ask the control socket for `{"type":"playlists"}`, `{"type":"playlist","id":..}` and, once after starting with an empty queue, `{"type":"restore"}` (answer: `{"type":"restore", queue, idx, pos, playing, shuffle, loop, autoplay, volume}`, or only the type when nothing is saved).
 
 If a token is set, every `/api` call needs `?key=<token>` or the `X-CCYT-Key` header.
 

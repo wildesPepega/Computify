@@ -26,6 +26,7 @@ mod innertube;
 mod linkhop;
 mod lyrics;
 mod offline;
+mod passkey;
 mod playlists;
 mod self_update;
 mod sponsorblock;
@@ -530,6 +531,14 @@ async fn main() {
             .route("/api/web/login", post(web::login))
             .route("/api/web/verify", post(web::verify))
             .route("/api/web/logout", post(web::logout))
+            .route("/api/web/password", post(web::password_set))
+            .route("/api/web/login/password", post(web::password_login))
+            .route("/api/web/signin", get(web::signin_info))
+            .route("/api/web/passkey/register/start", post(web::passkey_register_start))
+            .route("/api/web/passkey/register/finish", post(web::passkey_register_finish))
+            .route("/api/web/passkey/login/start", post(web::passkey_login_start))
+            .route("/api/web/passkey/login/finish", post(web::passkey_login_finish))
+            .route("/api/web/passkey/remove", post(web::passkey_remove))
             .route("/api/web/state", get(web::state))
             .route("/api/web/computers", get(web::computers))
             .route("/api/web/events", get(web::events))

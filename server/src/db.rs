@@ -11,6 +11,8 @@ use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::passkey::StoredPasskey;
+
 pub struct Db {
     conn: Option<Mutex<Connection>>,
 }
@@ -24,7 +26,10 @@ impl Db {
                  CREATE TABLE IF NOT EXISTS video (id TEXT PRIMARY KEY, still INTEGER NOT NULL, checked INTEGER NOT NULL);
                  CREATE TABLE IF NOT EXISTS history (n INTEGER PRIMARY KEY AUTOINCREMENT, cid TEXT NOT NULL, entry TEXT NOT NULL);
                  CREATE INDEX IF NOT EXISTS history_cid ON history (cid, n);
-                 CREATE TABLE IF NOT EXISTS player (cid TEXT PRIMARY KEY, state TEXT NOT NULL, saved INTEGER NOT NULL);",
+                 CREATE TABLE IF NOT EXISTS player (cid TEXT PRIMARY KEY, state TEXT NOT NULL, saved INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS password (player TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL, changed INTEGER NOT NULL);
+                 CREATE TABLE IF NOT EXISTS passkey (cred BLOB PRIMARY KEY, player TEXT NOT NULL, name TEXT NOT NULL, alg INTEGER NOT NULL,
+                   key BLOB NOT NULL, counter INTEGER NOT NULL, created INTEGER NOT NULL, used INTEGER NOT NULL);",
             )?;
             Ok(c)
         });
@@ -108,6 +113,97 @@ impl Db {
         .and_then(|s| serde_json::from_str(&s).ok())
     }
 
+    /// The player's name as written when the password was set, and the password hash
+    /// (Argon2id, PHC string). The name is matched in any case.
+    pub fn pw_hash(&self, player: &str) -> Option<(String, String)> {
+        use rusqlite::OptionalExtension;
+        self.with("read password", |c| {
+            c.query_row("SELECT name, hash FROM password WHERE player = ?1", [player.to_ascii_lowercase()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()
+        })
+        .flatten()
+    }
+
+    /// Sets (Some) or removes (None) the password of a player.
+    pub fn set_pw_hash(&self, player: &str, hash: Option<&str>) {
+        let p = player.to_ascii_lowercase();
+        self.with("save password", |c| match hash {
+            Some(h) => c.execute(
+                "INSERT INTO password (player, name, hash, changed) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(player) DO UPDATE SET name = excluded.name, hash = excluded.hash, changed = excluded.changed",
+                rusqlite::params![p, player, h, crate::playlists::now_unix() as i64],
+            ),
+            None => c.execute("DELETE FROM password WHERE player = ?1", [p]),
+        });
+    }
+
+    pub fn pk_add(&self, pk: &StoredPasskey) {
+        self.with("save passkey", |c| {
+            c.execute(
+                "INSERT OR REPLACE INTO passkey (cred, player, name, alg, key, counter, created, used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![pk.cred_id, pk.player, pk.name, pk.alg, pk.key, pk.counter, pk.created as i64, pk.used as i64],
+            )
+        });
+    }
+
+    fn pk_row(r: &rusqlite::Row) -> rusqlite::Result<StoredPasskey> {
+        Ok(StoredPasskey {
+            cred_id: r.get(0)?,
+            player: r.get(1)?,
+            name: r.get(2)?,
+            alg: r.get(3)?,
+            key: r.get(4)?,
+            counter: r.get(5)?,
+            created: r.get::<_, i64>(6)? as u64,
+            used: r.get::<_, i64>(7)? as u64,
+        })
+    }
+
+    pub fn pk_list(&self, player: &str) -> Vec<StoredPasskey> {
+        self.with("read passkeys", |c| {
+            let mut st = c.prepare(
+                "SELECT cred, player, name, alg, key, counter, created, used FROM passkey WHERE lower(player) = ?1 ORDER BY created",
+            )?;
+            let rows = st.query_map([player.to_ascii_lowercase()], Self::pk_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn pk_get(&self, cred_id: &[u8]) -> Option<StoredPasskey> {
+        use rusqlite::OptionalExtension;
+        self.with("read passkey", |c| {
+            c.query_row(
+                "SELECT cred, player, name, alg, key, counter, created, used FROM passkey WHERE cred = ?1",
+                [cred_id],
+                Self::pk_row,
+            )
+            .optional()
+        })
+        .flatten()
+    }
+
+    /// After a sign-in: new counter and "last used" time.
+    pub fn pk_touch(&self, cred_id: &[u8], counter: u32) {
+        self.with("update passkey", |c| {
+            c.execute(
+                "UPDATE passkey SET counter = ?2, used = ?3 WHERE cred = ?1",
+                rusqlite::params![cred_id, counter, crate::playlists::now_unix() as i64],
+            )
+        });
+    }
+
+    /// Removes a passkey of this player; false if there was none.
+    pub fn pk_remove(&self, player: &str, cred_id: &[u8]) -> bool {
+        self.with("remove passkey", |c| {
+            c.execute("DELETE FROM passkey WHERE cred = ?1 AND lower(player) = ?2", rusqlite::params![cred_id, player.to_ascii_lowercase()])
+        })
+        .unwrap_or(0)
+            > 0
+    }
+
     pub fn set_video_static(&self, id: &str, still: bool) {
         self.with("save video", |c| {
             c.execute(
@@ -187,6 +283,41 @@ pub mod tests {
         assert_eq!(db.state_get("pc2"), None);
         db.state_save("pc1", &s2);
         assert_eq!(db.state_get("pc1"), Some(s2));
+    }
+
+    #[test]
+    fn passwords_by_name_any_case() {
+        let t = TempDb::new("pw");
+        let db = Db::open(&t.0);
+        assert_eq!(db.pw_hash("Steve"), None);
+        db.set_pw_hash("Steve", Some("$argon2id$hash1"));
+        assert_eq!(db.pw_hash("steve"), Some(("Steve".to_string(), "$argon2id$hash1".to_string())));
+        db.set_pw_hash("Steve", Some("$argon2id$hash2"));
+        assert_eq!(db.pw_hash("STEVE").map(|x| x.1), Some("$argon2id$hash2".to_string()));
+        db.set_pw_hash("Steve", None);
+        assert_eq!(db.pw_hash("Steve"), None);
+    }
+
+    #[test]
+    fn passkeys_add_list_touch_remove() {
+        let t = TempDb::new("pk");
+        let db = Db::open(&t.0);
+        let pk = |id: &[u8], player: &str| StoredPasskey {
+            cred_id: id.to_vec(), player: player.into(), name: "Phone".into(), alg: -7, key: vec![1, 2, 3], counter: 0, created: 100, used: 0,
+        };
+        db.pk_add(&pk(b"one", "Steve"));
+        db.pk_add(&pk(b"two", "Steve"));
+        db.pk_add(&pk(b"alex", "Alex"));
+        assert_eq!(db.pk_list("steve").len(), 2);
+        assert_eq!(db.pk_get(b"one"), Some(pk(b"one", "Steve")));
+        db.pk_touch(b"one", 5);
+        let one = db.pk_get(b"one").unwrap();
+        assert_eq!(one.counter, 5);
+        assert!(one.used > 0);
+        assert!(!db.pk_remove("Steve", b"alex"), "only own passkeys can be removed");
+        assert!(db.pk_remove("steve", b"two"));
+        assert_eq!(db.pk_list("Steve").len(), 1);
+        assert_eq!(db.pk_get(b"two"), None);
     }
 
     #[test]

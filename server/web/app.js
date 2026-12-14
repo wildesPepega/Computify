@@ -428,6 +428,98 @@ $("f-code").onsubmit = async (ev) => {
   } catch (e) { msg($("login-msg"), e.message, true); }
 };
 $("back").onclick = () => { $("f-code").hidden = true; $("f-name").hidden = false; msg($("login-msg"), ""); };
+
+// password and passkey sign-in (set in Settings > Sign-in after a code login)
+const b64u = {
+  enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+  dec: (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0)),
+};
+const passkeysHere = () => !!window.PublicKeyCredential && window.isSecureContext;
+const localHost = () => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.hostname.endsWith(".localhost");
+$("pk-login").hidden = !passkeysHere();
+$("pw-toggle").onclick = () => {
+  const show = $("f-pw").hidden;
+  $("f-pw").hidden = !show;
+  $("f-name").hidden = show;
+  $("f-code").hidden = true;
+  $("pw-toggle").textContent = show ? "Sign in with a code from the game" : "Sign in with a password";
+  msg($("login-msg"), show && location.protocol !== "https:" && !localHost() ? "This page is not HTTPS: the password crosses the network readable." : "", show);
+  if (show) $("pw-player").focus();
+};
+$("f-pw").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    await call("POST", "/api/web/login/password", { player: $("pw-player").value.trim(), password: $("pw-pass").value });
+    $("pw-pass").value = "";
+    msg($("login-msg"), "");
+    start();
+  } catch (e) { msg($("login-msg"), e.message, true); }
+};
+$("pk-login").onclick = async () => {
+  try {
+    const o = await call("POST", "/api/web/passkey/login/start");
+    const cred = await navigator.credentials.get({ publicKey: { challenge: b64u.dec(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification } });
+    if (!cred) return;
+    await call("POST", "/api/web/passkey/login/finish", {
+      id: b64u.enc(cred.rawId), authenticatorData: b64u.enc(cred.response.authenticatorData),
+      clientDataJSON: b64u.enc(cred.response.clientDataJSON), signature: b64u.enc(cred.response.signature),
+    });
+    msg($("login-msg"), "");
+    start();
+  } catch (e) { if (e.name !== "NotAllowedError") msg($("login-msg"), e.message, true); }
+};
+
+// Settings > Sign-in
+async function loadSignin() {
+  try { renderSignin(await call("GET", "/api/web/signin")); } catch (_) { /* shown when it works */ }
+}
+function renderSignin(d) {
+  $("pw-state").textContent = d.password ? "Set. You can sign in with your name and this password." : "Not set";
+  $("o-pw").placeholder = d.password ? "New password" : "Password (8 or more characters)";
+  $("pw-remove").hidden = !d.password;
+  $("pw-user").value = G.me || "";
+  $("pw-warn").hidden = location.protocol === "https:" || localHost();
+  const can = passkeysHere() && d.passkeys_possible;
+  $("pk-add").disabled = !can;
+  $("pk-state").textContent = can ? (asList(d.passkeys).length ? "Sign in with your fingerprint, face or a security key" : "None yet")
+    : "Need HTTPS (an HTTPS reverse proxy with CCYT_TRUST_PROXY=1)";
+  const fmtDay = (t) => (t ? new Date(t * 1000).toLocaleDateString() : "never");
+  $("pk-list").replaceChildren(...asList(d.passkeys).map((k) => el("li", {},
+    el("div", { className: "grow" }, el("div", { className: "ellip" }, k.name), el("div", { className: "sub" }, `Added ${fmtDay(k.created)} · last used ${fmtDay(k.used)}`)),
+    iconBtn("close", `Remove ${k.name}`, async () => {
+      try { await call("POST", "/api/web/passkey/remove", { id: k.id }); toast("Passkey removed"); loadSignin(); } catch (e) { toast(e.message, true); }
+    }))));
+  $("pk-list").hidden = !asList(d.passkeys).length;
+}
+$("f-setpw").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    await call("POST", "/api/web/password", { password: $("o-pw").value });
+    $("o-pw").value = "";
+    toast("Password saved");
+    loadSignin();
+  } catch (e) { toast(e.message, true); }
+};
+$("pw-remove").onclick = async () => {
+  try { await call("POST", "/api/web/password", { password: null }); toast("Password removed"); loadSignin(); } catch (e) { toast(e.message, true); }
+};
+$("pk-add").onclick = async () => {
+  const name = await ask("Name for this passkey", "", "Continue", 40);
+  if (name === null) return;
+  try {
+    const o = await call("POST", "/api/web/passkey/register/start");
+    o.challenge = b64u.dec(o.challenge);
+    o.user.id = b64u.dec(o.user.id);
+    o.excludeCredentials = asList(o.excludeCredentials).map((c) => ({ type: c.type, id: b64u.dec(c.id) }));
+    const cred = await navigator.credentials.create({ publicKey: o });
+    if (!cred) return;
+    await call("POST", "/api/web/passkey/register/finish", {
+      name, attestationObject: b64u.enc(cred.response.attestationObject), clientDataJSON: b64u.enc(cred.response.clientDataJSON),
+    });
+    toast("Passkey added");
+    loadSignin();
+  } catch (e) { if (e.name !== "NotAllowedError") toast(e.message, true); }
+};
 async function logout() {
   await call("POST", "/api/web/logout").catch(() => {});
   signedOut();
@@ -501,6 +593,7 @@ function route() {
   $("top-title").textContent = TITLES[G.view] || "";
   $("app").dataset.view = G.view;
   // search: #/search/<query> shows the results of that query
+  if (G.view === "settings") loadSignin();
   if (G.view === "search") {
     let q = "";
     try { q = decodeURIComponent(arg || "").trim(); } catch (_) { /* bad link */ }

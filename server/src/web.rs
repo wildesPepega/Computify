@@ -986,21 +986,9 @@ pub async fn verify(
         warn!("web", "wrong or expired login code for {lc} (from {ip})");
         return err(StatusCode::UNAUTHORIZED, "wrong or expired code");
     };
-    let token: String = random_bytes(32).iter().map(|b| format!("{b:02x}")).collect();
-    s.web.sessions.lock().unwrap().insert(
-        sha_hex(&token),
-        Session { cid: c.cid.clone(), player: c.player.clone(), expires: now_unix() + SESSION_DAYS * 86400 },
-    );
-    s.web.save();
     let label = s.web.clients.lock().unwrap().get(&c.cid).map(|x| x.label.clone()).unwrap_or_default();
     good!("web", "{} signed in (code from \"{label}\")", c.player);
-    let secure = h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https");
-    let cookie = format!(
-        "ccyt_s={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
-        SESSION_DAYS * 86400,
-        if secure { "; Secure" } else { "" }
-    );
-    ([("set-cookie", cookie)], Json(json!({"ok": true, "player": c.player}))).into_response()
+    signin::start_session(&s, &h, &c.player, &c.cid)
 }
 
 pub async fn logout(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
@@ -1018,6 +1006,12 @@ pub async fn logout(State(s): State<Arc<AppState>>, h: HeaderMap) -> Response {
     ([("set-cookie", "ccyt_s=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")], Json(json!({"ok": true})))
         .into_response()
 }
+
+mod signin;
+pub use signin::{
+    passkey_login_finish, passkey_login_start, passkey_register_finish, passkey_register_start, passkey_remove, password_login, password_set,
+    signin_info,
+};
 
 // ------------------------------------------------------------- session ------
 

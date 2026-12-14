@@ -99,6 +99,10 @@ svg.i { width: 20px; height: 20px; fill: currentColor; display: block; flex: non
 .login-box h1 { margin: 4px 0 8px; }
 .login-box form { margin-top: 20px; }
 .login-box button { height: 46px; }
+.login-alt { display: grid; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.small-note { font-size: 12px; margin-top: 12px; }
+.warn-note { margin: 4px 0 8px; }
+#f-setpw input[type=password] { min-width: 200px; }
 
 /* ---------------------------------------------------------------- shell */
 #app { display: grid; height: 100vh; height: 100dvh; gap: 8px; padding: 0 8px;

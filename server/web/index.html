@@ -28,6 +28,18 @@
       <button type="submit" class="primary">Sign in</button>
       <button type="button" id="back" class="ghost">Other name</button>
     </form>
+    <form id="f-pw" class="stack" hidden>
+      <label for="pw-player">Minecraft name</label>
+      <input id="pw-player" autocomplete="username" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" required>
+      <label for="pw-pass">Password</label>
+      <input id="pw-pass" type="password" autocomplete="current-password" maxlength="128" required>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
+    <div class="login-alt">
+      <button type="button" id="pw-toggle" class="ghost">Sign in with a password</button>
+      <button type="button" id="pk-login" class="ghost" hidden>Sign in with a passkey</button>
+    </div>
+    <p class="note small-note">A password or passkey can be set in the dashboard after signing in once with a code.</p>
     <p id="login-msg" class="msg"></p>
   </section>
 </main>
@@ -258,6 +270,18 @@
             <button type="submit" class="primary">Add alarm</button>
           </form>
           <p class="note">Plays the playlist at that time on the chosen days (Minecraft server clock). Up to 10 alarms.</p>
+        </section>
+        <section class="card" id="signin">
+          <h2>Sign-in</h2>
+          <p class="note">Sign in from anywhere without a code from the game. This is your own sign-in, on every computer.</p>
+          <div class="setting"><div><div class="label">Password</div><div class="desc" id="pw-state"></div></div>
+            <form id="f-setpw" class="row tight"><input type="text" autocomplete="username" id="pw-user" hidden>
+              <input id="o-pw" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="New password" required>
+              <button type="submit" class="small">Save</button><button type="button" id="pw-remove" class="small ghost" hidden>Remove</button></form></div>
+          <p class="banner warn-note" id="pw-warn" hidden>This page is not opened over HTTPS: a password crosses the network readable. Use an HTTPS reverse proxy for sign-in from outside.</p>
+          <div class="setting"><div><div class="label">Passkeys</div><div class="desc" id="pk-state"></div></div>
+            <button type="button" id="pk-add" class="small">Add passkey</button></div>
+          <ul id="pk-list" class="rows"></ul>
         </section>
       </section>
     </div>
