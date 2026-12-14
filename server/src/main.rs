@@ -20,6 +20,7 @@ mod audio;
 mod cache;
 mod ccimage;
 mod cctext;
+mod db;
 mod link;
 mod innertube;
 mod linkhop;
@@ -181,6 +182,8 @@ pub struct AppState {
     pub web: web::Web,
     pub playlists: playlists::Playlists,
     pub lyrics: lyrics::Lyrics,
+    /// ccyt.db: history, player state, still videos, passwords, passkeys
+    pub db: db::Db,
     /// wakes the downloader of offline playlists
     pub offline_wake: tokio::sync::Notify,
     /// the kept files of offline playlists fill the cache
@@ -493,6 +496,7 @@ async fn main() {
                 .unwrap_or_else(|_| std::path::Path::new(&cfg.web_file).with_file_name("playlists.json")),
         ),
         lyrics: lyrics::Lyrics::new(),
+        db: db::Db::open(&std::env::var("CCYT_DB_FILE").map(Into::into).unwrap_or_else(|_| std::path::Path::new(&cfg.web_file).with_file_name("ccyt.db"))),
         offline_wake: tokio::sync::Notify::new(),
         offline_full: Default::default(),
         offline_failed: Default::default(),

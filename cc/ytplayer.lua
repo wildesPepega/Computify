@@ -2274,6 +2274,7 @@ local function streamVideo(track, d, gen)
     if not valid() then return "abort" end
     local meta = first and textutils.unserialiseJSON(first)
     if type(meta) ~= "table" then return "error", "no response from server" end
+    if meta.type == "static" then return "static" end -- one still picture: show the cover
     if meta.type ~= "meta" then return "error", meta.msg end
     local vskips = type(meta.skips) == "table" and meta.skips or {}
     local frames, nextK, eof = {}, 0, false
@@ -2290,7 +2291,8 @@ local function streamVideo(track, d, gen)
           nextK = nextK + 1
         else
           local m = textutils.unserialiseJSON(ev[3]) or {}
-          if m.type == "eof" then eof = true elseif m.type == "error" then return "error", m.msg end
+          if m.type == "eof" then eof = true elseif m.type == "error" then return "error", m.msg
+          elseif m.type == "static" then return "static" end
         end
       elseif ev[1] == "websocket_closed" and ev[2] == url then
         eof = true
@@ -2331,7 +2333,12 @@ local function videoLoop()
     local d = videoTarget()
     if S.video and S.playing and track and d and not track.noVideo and #speakers > 0 then
       local res, msg = streamVideo(track, d, S.vgen)
-      if res == "error" then
+      if res == "static" then
+        -- the video is one still picture (common for music): the cover shows it better
+        track.noVideo = true
+        os.queueEvent("ytp_art")
+        dirty()
+      elseif res == "error" then
         track.noVideo = true -- keep the cover for this track, other tracks still try
         if not S.status then setStatus("No video: " .. tostring(msg or "unavailable")) end
       end

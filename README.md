@@ -27,6 +27,8 @@ pterodactyl/  egg (egg-ccyt-server.json) + install script
 
 **Video.** The video can play on the screen with the largest cover area, synced to the audio. The server fetches a 360p video-only stream, lets ffmpeg output frames at the chosen frame rate and converts every frame with the same cover pipeline. Each frame's palette starts from the previous one, which is faster and flickers less. Frames are sent as blit-ready binary data, so Lua does no conversion. The client aligns every frame to the audio clock and drops late frames.
 
+**Still videos.** Many music uploads are one picture for the whole track. The server compares the frames from 1 s to 10 s of a video; when nothing changes, the computer shows the cover instead and the video stream stops. The result is saved per video, so the next time the cover appears at once.
+
 **Volume above 100 %.** Minecraft clamps a sound's gain to 1, so speaker volumes above 1 only make it audible further away. Above 100 % the client therefore amplifies the samples itself, with a soft limiter instead of hard clipping.
 
 **Spatial sound.** Speakers in CC always play positionally; a fully non-positional mode does not exist. With spatial sound off, the speakers play at maximum range (48 blocks) so loudness barely drops with distance, and the volume is applied to the samples instead. Left/right panning remains (Minecraft's *Directional Audio* option affects it; several speakers around the room help).
@@ -136,6 +138,7 @@ Variables:
 |---|---|
 | `CCYT_TOKEN` | Optional API key. If set, the client must use `ytplayer <url> <key>`. |
 | `AUTO_UPDATE` | `1` installs new ccyt-server releases from GitHub by itself (on start and every 6 hours, only while nothing plays). The binary is checked against the release's SHA-256 file. The in-game client updates itself from the server on its next start. |
+| `CCYT_DB_FILE` | SQLite database (default `ccyt.db` next to `web.json`): still video results and, from later versions, history, player state and sign-in data. If it cannot be opened, the server runs without saving these. |
 | `CCYT_CACHE_MB` | Disk cache for songs and videos in `cache/` (default 2048 MB, `0` = off). Cached tracks start without yt-dlp and seek instantly; the least recently played are deleted first, except the tracks of downloaded playlists. |
 | `AUTO_UPDATE_YTDLP` | The server installs the yt-dlp onedir build into `bin/yt-dlp-dir` itself and, with this set to `1`, checks for updates on start and every 12 hours (recommended). |
 | `CCYT_COOKIES` | Path to a `cookies.txt`. Needed when YouTube says *"Sign in to confirm you're not a bot"*, which often happens on datacenter IPs. |
@@ -170,7 +173,7 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/resolve?q=..` | Like `search`, but video and playlist URLs are resolved directly; Spotify/Deezer/Tidal/Apple Music/SoundCloud/Bandcamp links are converted via linkhop. Long lists return the first tracks and `"more":"<token>"`; `GET /api/resolve?more=<token>` returns the rest (once, within 10 minutes). |
 | `GET /api/thumb?id=..&w=..&h=..&fixed=f:111111,0:f0f0f0&fit=contain\|cover&dither=0.85` | Cover for `w`×`h` text cells: `{palette:[16], rows:[[text,fg,bg]]}`. `text` is base32-encoded, character = `128 + tonumber(c, 32)`. |
 | `WS /api/stream?id=..&start=0&chunk=16384&ch=1&sb=..` | Pull protocol: the server first sends `{"type":"meta",...,"skips":[[a,b]]}`. The client sends `"n"` and receives one binary block of u8 PCM (sample = byte − 128): `ch=1` mono, `ch=2` left then right, `ch=3` left, right, mono (each `chunk` bytes). `sb` lists SponsorBlock categories; those segments are cut out and listed in `skips`. At the end the server sends `{"type":"eof"}`. Crossfade: `&xfade=4&next=<id>`; the client may change the next track any time with the text `{"next":"<id>"}`. When the stream continues with the next track the server sends `{"type":"next","id":..,"duration":..,"skips":[..]}` right before the first mixed block. |
-| `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `k / fps` seconds of video after `start`, with the same `skips` cut out as in the audio. |
+| `WS /api/video?id=..&start=0&w=..&h=..&fps=10&fixed=..&bg=f&dither=0.5` | Pull protocol like `stream`. Each binary frame holds 48 bytes of palette (16 × RGB), then per row `w` bytes of text (chars 128–159), `w` bytes of fg and `w` bytes of bg (hex digits). Frame `k` belongs to `k / fps` seconds of video after `start`, with the same `skips` cut out as in the audio. `{"type":"static"}` instead of frames: the video is one still picture (show the cover). |
 | `GET /api/lyrics?id=..&title=..&author=..&dur=..` | Lyrics from lrclib.net: `{"synced":[[seconds,line]]\|null,"plain":..}` (cached 1 h). |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
 

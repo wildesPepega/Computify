@@ -1,10 +1,11 @@
 [package]
 name = "ccyt-server"
-version = "1.10.0"
+version = "1.11.0"
 edition = "2021"
 description = "Computify: YouTube music and video player server for CC:Tweaked (ComputerCraft) speakers and monitors, with a web dashboard"
 
 [dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 axum = { version = "0.8", features = ["ws"] }

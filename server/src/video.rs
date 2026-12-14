@@ -61,6 +61,13 @@ fn spawn_ffmpeg(state: &AppState, src: &Source, p: &VideoParams, keep: Option<&s
 pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
     let _active = ActiveGuard::new(&state.active);
     let id = p.id.clone();
+    // a known still picture: the computer shows the cover, no video stream
+    let known = state.db.video_static(&id);
+    if known == Some(true) {
+        info!("video", "{} is a still picture, showing the cover", state.yt.title(&id));
+        let _ = send_json(&mut ws, json!({"type": "static"})).await;
+        return;
+    }
     let mut child = None;
     let mut last_err = String::new();
     let mut skips = Vec::new();
@@ -111,12 +118,24 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
     let mut stdout = child.stdout.take().expect("stdout piped");
     let (tx, mut rx) = mpsc::channel::<Out>(4);
     let mut renderer = VideoRenderer::new(p.w, p.h, p.fixed, p.dither);
+    // not checked yet: find out in the first 10 s whether the video is one still picture
+    let mut still = (known.is_none()).then(|| StillCheck::new(p.fps));
+    let st = state.clone();
     let reader = tokio::spawn(async move {
         let size = renderer.frame_bytes();
         loop {
             let mut raw = vec![0u8; size];
             if stdout.read_exact(&mut raw).await.is_err() {
                 return; // eof or error -> channel closes
+            }
+            if let Some(decided) = still.as_mut().and_then(|c| c.push(&raw)) {
+                still = None;
+                st.db.set_video_static(&id, decided);
+                if decided {
+                    info!("video", "{} is a still picture, showing the cover", st.yt.title(&id));
+                    let _ = tx.send(Out::Text(json!({"type": "static"}).to_string())).await;
+                    return;
+                }
             }
             let res = tokio::task::spawn_blocking(move || {
                 let out = renderer.render(&raw);
@@ -134,4 +153,102 @@ pub async fn handle(mut ws: WebSocket, state: Arc<AppState>, p: VideoParams) {
     serve_pull(&mut ws, &mut rx, None).await;
     reader.abort();
     let _ = child.kill().await;
+}
+
+/// Decides whether a video is one still picture: frames from 1 s to 10 s of stream time are
+/// compared with the first frame at or after 1 s (the first second may fade in).
+pub struct StillCheck {
+    fps: u32,
+    n: u64,
+    reference: Option<Vec<u8>>,
+    done: bool,
+}
+
+impl StillCheck {
+    pub fn new(fps: u32) -> StillCheck {
+        StillCheck { fps: fps.max(1), n: 0, reference: None, done: false }
+    }
+
+    /// Some(true): still; Some(false): moving; None: not decided yet (and after deciding).
+    pub fn push(&mut self, raw_rgb: &[u8]) -> Option<bool> {
+        if self.done {
+            return None;
+        }
+        let n = self.n;
+        self.n += 1;
+        let fps = u64::from(self.fps);
+        if n < fps {
+            return None; // first second: may fade in
+        }
+        let Some(reference) = &self.reference else {
+            self.reference = Some(raw_rgb.to_vec());
+            return None;
+        };
+        let len = reference.len().min(raw_rgb.len()).max(1);
+        let diff: u64 = reference.iter().zip(raw_rgb).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        if diff as f64 / len as f64 > 0.015 * 255.0 {
+            self.done = true;
+            return Some(false);
+        }
+        if n >= 10 * fps {
+            self.done = true;
+            return Some(true);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(v: u8) -> Vec<u8> {
+        vec![v; 30 * 20 * 3]
+    }
+
+    /// pushes frames until a decision; returns (frame index, decision)
+    fn run(c: &mut StillCheck, frames: impl Iterator<Item = Vec<u8>>) -> Option<(usize, bool)> {
+        for (i, f) in frames.enumerate() {
+            if let Some(d) = c.push(&f) {
+                return Some((i, d));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn still_frames_decide_still_at_ten_seconds() {
+        let mut c = StillCheck::new(10);
+        let got = run(&mut c, (0..120).map(|_| frame(100)));
+        assert_eq!(got, Some((100, true)));
+    }
+
+    #[test]
+    fn a_changed_frame_decides_moving() {
+        let mut c = StillCheck::new(10);
+        let got = run(&mut c, (0..120).map(|i| frame(if i == 50 { 160 } else { 100 })));
+        assert_eq!(got, Some((50, false)));
+    }
+
+    #[test]
+    fn the_first_second_is_ignored() {
+        let mut c = StillCheck::new(10);
+        // fade in from black during the first second
+        let got = run(&mut c, (0..120).map(|i| frame(if i < 10 { (i * 10) as u8 } else { 100 })));
+        assert_eq!(got, Some((100, true)));
+    }
+
+    #[test]
+    fn small_noise_still_counts_as_still() {
+        let mut c = StillCheck::new(10);
+        let got = run(&mut c, (0..120).map(|i| frame(100 + (i % 3) as u8)));
+        assert_eq!(got, Some((100, true)));
+    }
+
+    #[test]
+    fn decides_only_once() {
+        let mut c = StillCheck::new(10);
+        let _ = run(&mut c, (0..101).map(|_| frame(100)));
+        assert_eq!(c.push(&frame(200)), None);
+    }
 }
