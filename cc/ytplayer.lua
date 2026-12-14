@@ -2681,13 +2681,15 @@ local function controlLoop()
       S.controlWs, S.webOnline = ws, true
       local lastState, lastSent, lastQueue = nil, 0, nil
       local timer = os.startTimer(0)
-      local quick, lastQuick = nil, 0
+      local quick, quickAt, lastQuick, lastTick = nil, 0, 0, 0
       while true do
         local ev = { os.pullEvent() }
+        -- a timer can get lost (see tickLoop): a quick report that never came is given up
+        if quick and os.epoch("utc") - quickAt > 1000 then quick = nil end
         -- something changed: report it within 50 ms (at most 5 times a second)
         if S.webDirty and not quick then
           S.webDirty = false
-          quick = os.startTimer(math.max(0.05, 0.2 - (os.epoch("utc") - lastQuick) / 1000))
+          quick, quickAt = os.startTimer(math.max(0.05, 0.2 - (os.epoch("utc") - lastQuick) / 1000)), os.epoch("utc")
         end
         if ev[1] == "websocket_message" and ev[2] == url then
           local m = textutils.unserialiseJSON(ev[3])
@@ -2739,19 +2741,26 @@ local function controlLoop()
               lockState.t = nil
             end
           elseif type(m) == "table" and m.type == "login" and type(m.player) == "string" then
-            local okc, ok, why = pcall(deliverCode, m.player, tostring(m.code))
-            if not okc then ok, why = false, "error: " .. tostring(ok) end
-            if ok then
-              setStatus("Web login code sent to " .. toCC(m.player))
-            else
-              setStatus("Web login " .. toCC(m.player) .. ": " .. tostring(why), true, 15)
-            end
-            pcall(ws.send, textutils.serialiseJSON({ type = "code_result", req = m.req, ok = ok == true, msg = why }))
+            -- Chat Box and Player Detector wait for the Minecraft main thread and drop every
+            -- other event of their coroutine meanwhile: not here, in the worker
+            addJob(function()
+              local okc, ok, why = pcall(deliverCode, m.player, tostring(m.code))
+              if not okc then ok, why = false, "error: " .. tostring(ok) end
+              if ok then
+                setStatus("Web login code sent to " .. toCC(m.player))
+              else
+                setStatus("Web login " .. toCC(m.player) .. ": " .. tostring(why), true, 15)
+              end
+              pcall(ws.send, textutils.serialiseJSON({ type = "code_result", req = m.req, ok = ok == true, msg = why }))
+            end)
           end
         elseif ev[1] == "websocket_closed" and ev[2] == url then
           break
-        elseif ev[1] == "timer" and (ev[2] == timer or ev[2] == quick) then
-          if ev[2] == timer then timer = os.startTimer(1) else quick, lastQuick = nil, os.epoch("utc") end
+        elseif (ev[1] == "timer" and (ev[2] == timer or ev[2] == quick)) or
+            (ev[1] == "ytp_tick" and os.epoch("utc") - lastTick >= 950) then
+          -- every second (ytp_tick), soon after a command (timer) or a change (quick)
+          if ev[1] == "ytp_tick" then lastTick = os.epoch("utc")
+          elseif ev[2] == quick then quick, lastQuick = nil, os.epoch("utc") end
           local q = webQueue()
           local st = webState()
           local now = os.epoch("utc")
@@ -2835,8 +2844,18 @@ local function scrollList(d, dir)
   dirty()
 end
 
+-- Heartbeat for the screens and the web reports. Peripheral methods that run on the Minecraft
+-- main thread (Player Detector, Chat Box) drop every other event of the coroutine that waits
+-- for them, a timer too: a loop that restarts its own timer would stop for good. This loop
+-- does nothing else, so its timer never gets lost; a lost ytp_tick is followed by the next.
+local function tickLoop()
+  while true do
+    sleep(0.5)
+    os.queueEvent("ytp_tick")
+  end
+end
+
 local function mainLoop()
-  local tick = os.startTimer(0.5)
   local tickDue = false
   render()
   while true do
@@ -2855,8 +2874,7 @@ local function mainLoop()
     end
     if e == "terminate" then
       return
-    elseif e == "timer" and ev[2] == tick then
-      tick = os.startTimer(0.5)
+    elseif e == "ytp_tick" then
       if S.status and os.clock() - S.statusT > (S.statusDur or 5) then S.status, S.err = nil, nil; needRedraw = true end
       if S.playing then tickDue = true end
     elseif e == "monitor_touch" then
@@ -2933,7 +2951,7 @@ local nativePullEvent = os.pullEvent
 os.pullEvent = os.pullEventRaw
 rescan()
 
-local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop, controlLoop, quietLoop)
+local ok, err = pcall(parallel.waitForAny, mainLoop, audioLoop, workerLoop, artLoop, videoLoop, prefetchLoop, controlLoop, quietLoop, tickLoop)
 os.pullEvent = nativePullEvent
 restore()
 if not ok and err ~= "Terminated" then printError(err) end

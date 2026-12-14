@@ -505,7 +505,7 @@ impl Web {
         }
     }
 
-    fn notify(&self, kind: &'static str, cid: &str) {
+    pub fn notify(&self, kind: &'static str, cid: &str) {
         let _ = self.events.send((kind, cid.to_string()));
     }
 
@@ -1305,12 +1305,23 @@ pub async fn playlist(
     v["edit"] = json!(pl_can_edit(p, &sess.player, &groups, admin));
     v["mine"] = json!(p.is_owner(&sess.player) || admin);
     v["tracks"] = json!(p.tracks.iter().map(crate::playlists::PTrack::json).collect::<Vec<_>>());
+    // download state: how many tracks are in the server cache
+    if let Some(c) = &s.cache {
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<&str> = p.tracks.iter().map(|t| t.id.as_str()).filter(|id| seen.insert(*id)).collect();
+        v["cached"] = json!(ids.iter().filter(|id| c.has(crate::cache::Kind::Audio, id)).count());
+        v["unique"] = json!(ids.len());
+        v["cache_full"] = json!(s.offline_full.load(std::sync::atomic::Ordering::Relaxed));
+        let failed = s.offline_failed.lock().unwrap();
+        v["failed"] = json!(ids.iter().filter(|id| failed.contains(**id) && !c.has(crate::cache::Kind::Audio, id)).count());
+    }
     Json(v).into_response()
 }
 
 /// create {name, tracks?, share?} | rename {id, name} | delete {id} | share {id, share}
 /// | add {id, tracks} | remove {id, items: [{index, id}]} (0-based) | move {id, from, to}
 /// | fav {track} (toggles the track in the player's Favorites)
+/// | offline {id, on} (download: keep every track in the server cache)
 pub async fn playlist_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b): Json<Value>) -> Response {
     use crate::playlists::{move_item, now_unix as pnow, PTrack, Playlist, MAX_ALL, MAX_OWN, MAX_TRACKS};
     if !csrf_ok(&h) {
@@ -1348,7 +1359,7 @@ pub async fn playlist_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b):
                 let mut t = tracks();
                 t.truncate(MAX_TRACKS);
                 log = format!("created the playlist \"{n}\" ({} tracks)", t.len());
-                map.insert(id.clone(), Playlist { name: n, owner: sess.player.clone(), share, fav: false, tracks: t, updated: pnow() });
+                map.insert(id.clone(), Playlist { name: n, owner: sess.player.clone(), share, fav: false, tracks: t, updated: pnow(), offline: false });
                 answer["id"] = json!(id);
             }
             "fav" => {
@@ -1359,7 +1370,7 @@ pub async fn playlist_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b):
                     Some((id, _)) => id.clone(),
                     None => {
                         let id: String = random_bytes(8).iter().map(|b| format!("{b:02x}")).collect();
-                        let p = Playlist { name: "Favorites".into(), owner: sess.player.clone(), share: "private".into(), fav: true, tracks: Vec::new(), updated: pnow() };
+                        let p = Playlist { name: "Favorites".into(), owner: sess.player.clone(), share: "private".into(), fav: true, tracks: Vec::new(), updated: pnow(), offline: false };
                         map.insert(id.clone(), p);
                         id
                     }
@@ -1391,8 +1402,16 @@ pub async fn playlist_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b):
                     "rename" | "delete" | "share" if !boss => {
                         return err(StatusCode::FORBIDDEN, "only the owner can do that");
                     }
-                    "add" | "remove" | "move" if !edit => {
+                    "add" | "remove" | "move" | "offline" if !edit => {
                         return err(StatusCode::FORBIDDEN, "you may not change this playlist");
+                    }
+                    "offline" => {
+                        if s.cache.is_none() {
+                            return err(StatusCode::SERVICE_UNAVAILABLE, "the server cache is off (CCYT_CACHE_MB=0)");
+                        }
+                        let on = b.get("on").and_then(Value::as_bool) == Some(true);
+                        log = format!("{} the playlist \"{}\"", if on { "downloads" } else { "no longer downloads" }, p.name);
+                        p.offline = on;
                     }
                     "rename" => {
                         let Some(n) = name() else { return err(StatusCode::BAD_REQUEST, "invalid name") };
@@ -1461,6 +1480,7 @@ pub async fn playlist_cmd(State(s): State<Arc<AppState>>, h: HeaderMap, Json(b):
     }
     s.playlists.save();
     s.web.notify("playlists", "*");
+    s.offline_wake.notify_one();
     info!("web", "{} {log}", sess.player);
     Json(answer).into_response()
 }

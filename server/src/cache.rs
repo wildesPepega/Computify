@@ -46,6 +46,8 @@ pub struct MediaCache {
     dir: PathBuf,
     max_bytes: u64,
     inflight: Mutex<HashSet<(Kind, String)>>,
+    /// audio of downloaded (offline) playlists: never removed to make room
+    keep: Mutex<HashSet<String>>,
     http: reqwest::Client,
 }
 
@@ -74,7 +76,7 @@ impl MediaCache {
             .read_timeout(Duration::from_secs(30))
             .build()
             .ok()?;
-        Some(Arc::new(Self { dir, max_bytes: max_mb << 20, inflight: Mutex::new(HashSet::new()), http }))
+        Some(Arc::new(Self { dir, max_bytes: max_mb << 20, inflight: Mutex::new(HashSet::new()), keep: Mutex::new(HashSet::new()), http }))
     }
 
     fn media_path(&self, kind: Kind, id: &str) -> PathBuf {
@@ -106,19 +108,44 @@ impl MediaCache {
         self.media_path(kind, id).exists()
     }
 
+    /// Sets the audio ids that are never removed (the tracks of downloaded playlists).
+    pub fn set_keep(&self, ids: HashSet<String>) {
+        *self.keep.lock().unwrap() = ids;
+    }
+
+    /// Bytes used by the kept files.
+    pub fn kept_bytes(&self) -> u64 {
+        let keep = self.keep.lock().unwrap().clone();
+        keep.iter().filter_map(|id| std::fs::metadata(self.media_path(Kind::Audio, id)).ok()).map(|m| m.len()).sum()
+    }
+
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
     /// Downloads the stream into the cache in the background (once per id).
     pub fn spawn_download(self: &Arc<Self>, kind: Kind, id: &str, si: StreamInfo) {
-        // livestreams (HLS manifests) and very long videos are not cached
-        let live = si.url.contains(".m3u8") || si.url.contains("/manifest/");
-        if live || si.duration.is_none_or(|d| d > 3.0 * 3600.0) || self.has(kind, id) {
-            return;
-        }
-        if !self.inflight.lock().unwrap().insert((kind, id.to_string())) {
-            return;
-        }
         let me = self.clone();
         let id = id.to_string();
         tokio::spawn(async move {
+            let _ = me.fetch(kind, &id, si).await;
+        });
+    }
+
+    /// Downloads the stream into the cache and waits for it. Ok(false): not cacheable (live,
+    /// longer than 3 hours) or already cached / being downloaded.
+    pub async fn fetch(self: &Arc<Self>, kind: Kind, id: &str, si: StreamInfo) -> Result<bool> {
+        // livestreams (HLS manifests) and very long videos are not cached
+        let live = si.url.contains(".m3u8") || si.url.contains("/manifest/");
+        if live || si.duration.is_none_or(|d| d > 3.0 * 3600.0) || self.has(kind, id) {
+            return Ok(false);
+        }
+        if !self.inflight.lock().unwrap().insert((kind, id.to_string())) {
+            return Ok(false);
+        }
+        let me = self;
+        let id = id.to_string();
+        {
             let res = me.download(kind, &id, &si).await;
             me.inflight.lock().unwrap().remove(&(kind, id.clone()));
             match res {
@@ -135,9 +162,13 @@ impl MediaCache {
                         if removed > 0 { format!(", {removed} old file(s) removed") } else { String::new() }
                     );
                 }
-                Err(e) => warn!("cache", "could not save {} of {id}: {e:#}", kind.name()),
+                Err(e) => {
+                    warn!("cache", "could not save {} of {id}: {e:#}", kind.name());
+                    return Err(e);
+                }
             }
-        });
+        }
+        Ok(true)
     }
 
     async fn download(&self, kind: Kind, id: &str, si: &StreamInfo) -> Result<u64> {
@@ -221,9 +252,14 @@ impl MediaCache {
         let mut total: u64 = files.iter().map(|f| f.1).sum();
         let mut removed = 0;
         files.sort_by_key(|f| f.0);
+        let keep = self.keep.lock().unwrap().clone();
         for (_, size, p) in files {
             if total <= self.max_bytes {
                 break;
+            }
+            let name = p.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+            if name.strip_prefix("a_").is_some_and(|id| keep.contains(id)) {
+                continue;
             }
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(p.with_extension("json"));

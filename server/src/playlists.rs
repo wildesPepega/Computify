@@ -43,6 +43,8 @@ pub struct Playlist {
     pub fav: bool,
     pub tracks: Vec<PTrack>,
     pub updated: u64,
+    /// downloaded: every track is kept in the server cache
+    pub offline: bool,
 }
 
 impl Playlist {
@@ -54,7 +56,7 @@ impl Playlist {
     }
     pub fn summary(&self, id: &str) -> Value {
         json!({"id": id, "name": self.name, "owner": self.owner, "share": self.share, "fav": self.fav,
-               "count": self.tracks.len(), "duration": self.duration(), "updated": self.updated,
+               "count": self.tracks.len(), "duration": self.duration(), "updated": self.updated, "offline": self.offline,
                "cover": self.tracks.first().map(|t| t.id.as_str())})
     }
 }
@@ -94,6 +96,7 @@ impl Playlists {
                         fav: p.get("fav").and_then(Value::as_bool) == Some(true),
                         tracks,
                         updated: p.get("updated").and_then(Value::as_u64).unwrap_or(0),
+                        offline: p.get("offline").and_then(Value::as_bool) == Some(true),
                     },
                 );
             }
@@ -111,7 +114,7 @@ impl Playlists {
             .map(|(id, p)| {
                 let tracks: Vec<Value> = p.tracks.iter().map(PTrack::json).collect();
                 (id.clone(), json!({"name": p.name, "owner": p.owner, "share": p.share, "fav": p.fav,
-                                    "tracks": tracks, "updated": p.updated}))
+                                    "tracks": tracks, "updated": p.updated, "offline": p.offline}))
             })
             .collect();
         let tmp = self.file.with_extension("tmp");

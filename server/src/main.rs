@@ -24,6 +24,7 @@ mod link;
 mod innertube;
 mod linkhop;
 mod lyrics;
+mod offline;
 mod playlists;
 mod self_update;
 mod sponsorblock;
@@ -180,6 +181,12 @@ pub struct AppState {
     pub web: web::Web,
     pub playlists: playlists::Playlists,
     pub lyrics: lyrics::Lyrics,
+    /// wakes the downloader of offline playlists
+    pub offline_wake: tokio::sync::Notify,
+    /// the kept files of offline playlists fill the cache
+    pub offline_full: std::sync::atomic::AtomicBool,
+    /// tracks of offline playlists that could not be downloaded (retried every 10 minutes)
+    pub offline_failed: Mutex<std::collections::HashSet<String>>,
 }
 
 // ------------------------------------------------------------------ Errors --
@@ -486,7 +493,11 @@ async fn main() {
                 .unwrap_or_else(|_| std::path::Path::new(&cfg.web_file).with_file_name("playlists.json")),
         ),
         lyrics: lyrics::Lyrics::new(),
+        offline_wake: tokio::sync::Notify::new(),
+        offline_full: Default::default(),
+        offline_failed: Default::default(),
     });
+    tokio::spawn(offline::run(state.clone()));
     if cfg.autoupdate {
         self_update::spawn_periodic(cfg.update_repo.clone(), state.active.clone());
     }

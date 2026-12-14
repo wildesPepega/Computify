@@ -40,6 +40,8 @@ const ICONS = {
   chevDown: "M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z",
   full: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
   fullExit: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
+  download: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm1-8V7h-2v5H8l4 4 4-4h-3z",
+  downloaded: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 5h2v5h3l-4 4-4-4h3V7z",
   clock: "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z",
   npv: "M16 20H2V4h14v16zm2-12h4V4h-4v4zm0 12h4v-4h-4v4zm0-6h4v-4h-4v4z",
   eq: "M4 20h3V10H4v10zm6 0h3V4h-3v16zm6 0h3v-7h-3v7z",
@@ -380,7 +382,7 @@ function onPlaylists(d) {
   if (G.pl && G.view === "playlist") {
     const p = G.playlists.find((x) => x.id === G.pl.id);
     if (!p) { location.hash = "#/playlists"; return; }
-    if (old.get(p.id) !== p.updated && p.updated !== G.pl.updated) openPlaylist(p.id);
+    if ((old.get(p.id) !== p.updated && p.updated !== G.pl.updated) || (G.pl.offline && G.pl.cached + (G.pl.failed || 0) < G.pl.unique)) openPlaylist(p.id);
   }
   renderAlarmForm();
 }
@@ -472,6 +474,8 @@ setIcon($("lib-ic"), "library");
 setIcon($("go-back"), "back");
 setIcon($("go-fwd"), "fwd");
 setIcon($("search-ic"), "search");
+setIcon($("top-home"), "home");
+setIcon($("q-clear-btn"), "close");
 $$(".tclock").forEach((c) => c.append(icon("clock")));
 $("go-back").onclick = () => history.back();
 $("go-fwd").onclick = () => history.forward();
@@ -482,7 +486,8 @@ $("lib-toggle").onclick = () => { if (matchMedia("(max-width: 1000px)").matches)
 
 function route() {
   const h = location.hash.replace(/^#\/?/, "") || "home";
-  let [view, arg] = h.split("/");
+  let [view, ...rest] = h.split("/");
+  let arg = rest.join("/");
   if (view === "playlist" && arg) { G.view = "playlist"; openPlaylist(arg); }
   else { if (!VIEWS.includes(view)) view = "home"; G.view = view; G.pl = null; }
   const section = G.view === "playlist" ? "playlists" : G.view;
@@ -494,7 +499,17 @@ function route() {
   $("main").scrollTop = 0;
   onScroll();
   $("top-title").textContent = TITLES[G.view] || "";
-  if (G.view === "search") setTimeout(() => $("q").focus(), 0);
+  $("app").dataset.view = G.view;
+  // search: #/search/<query> shows the results of that query
+  if (G.view === "search") {
+    let q = "";
+    try { q = decodeURIComponent(arg || "").trim(); } catch (_) { /* bad link */ }
+    G.searchQ = q;
+    if (q && $("q").value.trim() !== q) $("q").value = q;
+    if (q && q !== G.resultsQ) doSearch(q);
+    if (!q) setTimeout(() => $("q").focus(), 0);
+  } else if (G.searchQ !== undefined) { G.searchQ = undefined; $("q").value = ""; }
+  $("q-clear-btn").hidden = !$("q").value;
   if (G.view !== "playlist") setPage(G.view === "home" ? DEFAULT_RGB : G.view === "search" ? [18, 18, 18] : [44, 44, 44]);
   sigs.pls = ""; sigs.plColor = "";
   renderPlaylists();
@@ -540,8 +555,9 @@ function trackRow(t, o) {
   const fav = G.favs.has(t.id);
   acts.append(iconBtn(fav ? "heart" : "heartO", fav ? "Remove from Favorites" : "Add to Favorites", () => toggleFav(t), fav ? "fav" : ""));
   for (const [ic, title, fn] of o.buttons || []) acts.append(iconBtn(ic, title, fn));
-  acts.append(iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, trackMenu(t, o.menu))));
-  li.append(num, el("div", { className: "title" }, cover, meta), el("div", { className: "dur" }, o.durText || fmt(t.duration)), acts);
+  // like a desktop music app: [heart and buttons] duration [more], so the duration stays in place
+  const more = el("div", { className: "acts" }, iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, trackMenu(t, o.menu))));
+  li.append(num, el("div", { className: "title" }, cover, meta), acts, el("div", { className: "dur" }, o.durText || fmt(t.duration)), more);
   // like a desktop music app: click selects, Ctrl/Shift click selects more, double-click plays;
   // on touch screens a tap plays
   li.onclick = (ev) => {
@@ -616,7 +632,10 @@ function dragHandle(handle, li, index, fn) {
 function closePopup() { $("popup").hidden = true; $("popup").className = "popup"; $("popup").replaceChildren(); }
 $("popup").onclick = (ev) => { if (ev.target === $("popup")) closePopup(); };
 $("popup").oncontextmenu = (ev) => { if (ev.target === $("popup")) { ev.preventDefault(); closePopup(); } };
+// keeps the place of an element, which may be removed afterwards (a button in a menu that is replaced)
+const fixAnchor = (a) => { const r = a.getBoundingClientRect(); return { getBoundingClientRect: () => r }; };
 function placeMenu(anchor, m) {
+  anchor = fixAnchor(anchor);
   const p = $("popup");
   p.className = "popup";
   p.replaceChildren(m);
@@ -629,6 +648,7 @@ function placeMenu(anchor, m) {
 }
 // items: [label, fn(anchor), flag?, current?] or "-"
 function popMenu(anchor, items) {
+  anchor = fixAnchor(anchor);
   const m = el("div", { className: "menu" });
   for (const it of items) {
     if (it === "-") { m.append(el("hr")); continue; }
@@ -857,7 +877,7 @@ document.addEventListener("keydown", (ev) => {
   }
   if (tag === "input" || tag === "select" || tag === "textarea" || ev.ctrlKey || ev.metaKey || ev.altKey || $("app").hidden || !$("popup").hidden) return;
   if (ev.key === " ") { ev.preventDefault(); togglePlay(); }
-  else if (ev.key === "/") { ev.preventDefault(); closePlayer(); location.hash = "#/search"; }
+  else if (ev.key === "/") { ev.preventDefault(); closePlayer(); if (phone()) location.hash = "#/search"; $("q").focus(); $("q").select(); }
   else if (ev.key === "f" || ev.key === "F") { ev.preventDefault(); ACTS.fs(); }
   else if (ev.key === "Delete" || ev.key === "Backspace") {
     if (G.view === "queue" && G.qsel.size && can("queue")) { ev.preventDefault(); removeQueue(selItems(G.qsel)); }
@@ -1325,7 +1345,7 @@ function showSuggest(list) {
   sugIdx = -1;
   $("suggest").replaceChildren(...list.map((s) => {
     const li = el("li", { textContent: s });
-    li.onmousedown = (ev) => { ev.preventDefault(); $("q").value = s; $("suggest").hidden = true; doSearch(s); };
+    li.onmousedown = (ev) => { ev.preventDefault(); $("q").value = s; goSearch(s); };
     return li;
   }));
   $("suggest").hidden = !list.length;
@@ -1342,13 +1362,20 @@ $("q").addEventListener("keydown", (ev) => {
   } else if (ev.key === "Escape") { ev.stopPropagation(); $("suggest").hidden = true; }
 });
 $("q").addEventListener("blur", () => setTimeout(() => { $("suggest").hidden = true; }, 100));
-$("f-search").onsubmit = (ev) => {
-  ev.preventDefault();
+// Enter opens the results page (#/search/<query>); the same query again searches again
+function goSearch(q) {
   $("suggest").hidden = true;
   sugReq++;
-  const q = $("q").value.trim();
-  if (q) doSearch(q);
-};
+  q = q.trim();
+  if (!q) return;
+  closePlayer();
+  const h = `#/search/${encodeURIComponent(q)}`;
+  if (location.hash === h) doSearch(q); else location.hash = h;
+}
+$("f-search").onsubmit = (ev) => { ev.preventDefault(); goSearch($("q").value); };
+$("q").addEventListener("input", () => { $("q-clear-btn").hidden = !$("q").value; });
+$("q").addEventListener("focus", () => { if (G.view !== "search" && phone()) location.hash = "#/search"; });
+$("q-clear-btn").onclick = () => { $("q").value = ""; $("q-clear-btn").hidden = true; $("suggest").hidden = true; $("q").focus(); };
 
 let searchN = 0;
 async function doSearch(q) {
@@ -1380,7 +1407,10 @@ async function doSearch(q) {
 }
 function renderResults() {
   if (G.view !== "search") return;
-  const list = G.results;
+  const shown = !!G.searchQ;
+  $("search-empty").hidden = shown;
+  $("search-msg").hidden = !shown;
+  const list = shown ? G.results : [];
   const sig = JSON.stringify([list.map((t) => t.id), [...G.favs], can("queue")]);
   const link = G.resultsKind === "link";
   $("search-head").hidden = !list.length;
@@ -1503,6 +1533,13 @@ async function openPlaylist(id) {
     renderPlaylists();
   } catch (e) { toast(e.message, true); location.hash = "#/playlists"; }
 }
+async function plDownload(p) {
+  const on = !p.offline;
+  p.offline = on;
+  sigs.pl = "";
+  renderPlDetail();
+  if (await plCmd({ action: "offline", on })) toast(on ? `Downloading "${plName(p)}" on the server` : `Download of "${plName(p)}" removed`);
+}
 async function plCmd(body, keep) {
   try { return await call("POST", "/api/web/playlists", Object.assign({ id: G.pl && G.pl.id }, body)); }
   catch (e) { toast(e.message, true); if (G.pl && !keep) openPlaylist(G.pl.id); return null; }
@@ -1549,7 +1586,25 @@ function renderPlDetail() {
   const pb = playBtn("Play", () => playTracks(tracks, "now"));
   const sh = iconBtn("shuffle", "Shuffle play", () => playTracks(shuffled(tracks), "now"), "lg");
   pb.disabled = sh.disabled = off;
-  $("pl-actions").replaceChildren(pb, sh, iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, plMenu(p)), "lg"));
+  const acts = [pb, sh];
+  if (p.cached !== undefined) { // the server cache is on
+    const all = p.cached + (p.failed || 0) >= p.unique;
+    const dl = iconBtn(p.offline ? "downloaded" : "download",
+      p.offline ? "Remove download" : "Download: keep every track on the server, so it starts at once", () => plDownload(p), "lg");
+    dl.classList.toggle("got", p.offline);
+    dl.classList.toggle("busy", p.offline && !all && !p.cache_full);
+    dl.disabled = !p.edit || !tracks.length;
+    if (!p.edit) dl.title = "Only the owner and editors can download this playlist";
+    acts.push(dl);
+  }
+  acts.push(iconBtn("more", "More", (ev) => popMenu(ev.currentTarget, plMenu(p)), "lg"));
+  $("pl-actions").replaceChildren(...acts);
+  if (p.offline && p.cached !== undefined) {
+    const st = p.cached >= p.unique ? "Downloaded" : p.cache_full ? `Downloaded ${p.cached} of ${p.unique}, the server cache is full`
+      : p.cached + (p.failed || 0) >= p.unique ? `Downloaded ${p.cached} of ${p.unique}, ${p.failed} not available`
+      : `Downloading ${p.cached} of ${p.unique}...`;
+    $("pl-info").append(" · ", el("span", { className: "dl-state" }, st));
+  }
   $("pl-tracks").classList.toggle("selecting", G.psel.size > 0);
   $("pl-tracks").replaceChildren(...tracks.map((t, i) => trackRow(t, {
     index: i, key: keys[i], keys, sel: G.psel, cur: !!cur && cur.id === t.id,

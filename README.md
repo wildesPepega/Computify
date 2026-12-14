@@ -67,6 +67,7 @@ Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. It works like a 
 - **Live:** the page gets every change at once (Server-Sent Events). The computers report changes immediately. A click shows its result before the computer confirms it; if the computer refuses, the page goes back.
 - **Home:** quick tiles for your playlists, recently played tracks, and all playlists. Hover a tile and press play to start it.
 - **Search:**
+  - The search field is always at the top, in the middle, next to the Home button. Press Enter to open the results page (it has its own address, so Back returns to it).
   - Suggestions appear while you type.
   - Searches go straight to YouTube's own search API (well under a second). If that fails, yt-dlp is used; `CCYT_FAST_SEARCH=0` always uses yt-dlp.
   - Links show their tracks with *Play all*, *Add all to queue* and *Save as playlist*.
@@ -80,11 +81,15 @@ Open the server URL (e.g. `http://1.2.3.4:8080/`) in a browser. It works like a 
   - Play or append them on any computer, also in-game (options menu, *Playlists*). The page header takes the colour of the cover.
   - A playlist is private, public (everyone signed in may play it) or shared with a group (its members may also edit it).
   - The heart puts a track into your own *Favorites*.
+  - **Download** (the arrow button on a playlist page): the server keeps every track of the playlist in its cache (`CCYT_CACHE_MB`), so each track starts at once and does not need YouTube when played. The page shows the progress.
+    - Downloaded tracks are never deleted to make room. Tracks that cannot be downloaded are tried again every 10 minutes.
+    - When the downloaded tracks alone fill the cache, downloading stops; raise `CCYT_CACHE_MB` or remove a download.
+    - Only the owner and the editors of a playlist can download it.
 - **Recently played:** the last 100 tracks of each computer, kept until the server restarts.
 - **Skip votes:** players without the *play* right can vote to skip. At `skipvotes` votes (default 2, set in *Settings*) the track is skipped.
 - **Alarms** (*Settings*): play a playlist at a set time on chosen weekdays (Minecraft server clock), optionally with its own volume. Up to 10 per computer.
 - **Lyrics on big monitors:** the big now-playing layout shows the current line under the title (`ytplayer.lyrics`, on by default). Only the title, artist and duration of the track are sent to lrclib.net.
-- **Keys:** space = play/pause, `/` = search, `F` = full screen player, Esc = close.
+- **Keys:** space = play/pause, `/` = search field, `F` = full screen player, Esc = close.
 
 **Sign-in without passwords** (needs [Advanced Peripherals](https://www.curseforge.com/minecraft/mc-mods/advanced-peripherals)):
 
@@ -131,7 +136,7 @@ Variables:
 |---|---|
 | `CCYT_TOKEN` | Optional API key. If set, the client must use `ytplayer <url> <key>`. |
 | `AUTO_UPDATE` | `1` installs new ccyt-server releases from GitHub by itself (on start and every 6 hours, only while nothing plays). The binary is checked against the release's SHA-256 file. The in-game client updates itself from the server on its next start. |
-| `CCYT_CACHE_MB` | Disk cache for songs and videos in `cache/` (default 2048 MB, `0` = off). Cached tracks start without yt-dlp and seek instantly; the least recently played are deleted first. |
+| `CCYT_CACHE_MB` | Disk cache for songs and videos in `cache/` (default 2048 MB, `0` = off). Cached tracks start without yt-dlp and seek instantly; the least recently played are deleted first, except the tracks of downloaded playlists. |
 | `AUTO_UPDATE_YTDLP` | The server installs the yt-dlp onedir build into `bin/yt-dlp-dir` itself and, with this set to `1`, checks for updates on start and every 12 hours (recommended). |
 | `CCYT_COOKIES` | Path to a `cookies.txt`. Needed when YouTube says *"Sign in to confirm you're not a bot"*, which often happens on datacenter IPs. |
 | `CCYT_YTDLP_ARGS` | Extra yt-dlp arguments. |
@@ -169,7 +174,7 @@ More environment variables: `CCYT_BIND` (default `0.0.0.0:$SERVER_PORT`), `CCYT_
 | `GET /api/lyrics?id=..&title=..&author=..&dur=..` | Lyrics from lrclib.net: `{"synced":[[seconds,line]]\|null,"plain":..}` (cached 1 h). |
 | `GET /ytplayer.lua` | Returns the Lua client with the server URL already filled in. |
 
-The dashboard uses `/api/web/*` with its session cookie: `events?cid=` (Server-Sent Events `computers`, `state`, `queue`, `groups`, `playlists`, `history`, each with the same JSON as the matching GET), `computers`, `state`, `history`, `search`, `suggest`, `lyrics`, `playlists` (GET list, POST `create`/`rename`/`delete`/`share`/`add`/`remove`/`move`/`fav`), `playlist?id=`, `groups`, `cmd`, `computer` (POST `{cid, name, icon}`: name up to 32 characters, "" = the computer's own label; icon one of `speaker`, `tv`, `home`, `bed`, `kitchen`, `music`, `party`, `work`, `tree`, `castle`, `boat`, `pickaxe`; needs the settings right). Commands for `cmd`: `toggle`, `next`, `prev`, `seek`, `jump`, `volume`, `add` (`mode` `now`/`next`/`queue`), `remove`, `removemany`, `move`, `clear`, `set`, `alarm`, `follow`, `vote`, `perm`. Computers ask the control socket for `{"type":"playlists"}` and `{"type":"playlist","id":..}`.
+The dashboard uses `/api/web/*` with its session cookie: `events?cid=` (Server-Sent Events `computers`, `state`, `queue`, `groups`, `playlists`, `history`, each with the same JSON as the matching GET), `computers`, `state`, `history`, `search`, `suggest`, `lyrics`, `playlists` (GET list, POST `create`/`rename`/`delete`/`share`/`add`/`remove`/`move`/`fav`/`offline` (`{id, on}`: download)), `playlist?id=` (with `cached`, `unique`, `failed` and `cache_full` for the download state), `groups`, `cmd`, `computer` (POST `{cid, name, icon}`: name up to 32 characters, "" = the computer's own label; icon one of `speaker`, `tv`, `home`, `bed`, `kitchen`, `music`, `party`, `work`, `tree`, `castle`, `boat`, `pickaxe`; needs the settings right). Commands for `cmd`: `toggle`, `next`, `prev`, `seek`, `jump`, `volume`, `add` (`mode` `now`/`next`/`queue`), `remove`, `removemany`, `move`, `clear`, `set`, `alarm`, `follow`, `vote`, `perm`. Computers ask the control socket for `{"type":"playlists"}` and `{"type":"playlist","id":..}`.
 
 If a token is set, every `/api` call needs `?key=<token>` or the `X-CCYT-Key` header.
 

@@ -33,6 +33,22 @@
 </main>
 
 <div id="app" hidden>
+  <!-- top: history buttons, Home and the search field in the middle -->
+  <header id="top">
+    <div class="top-left"><span class="brand">cctyt</span>
+      <button type="button" id="go-back" class="icon-btn round" title="Go back"></button>
+      <button type="button" id="go-fwd" class="icon-btn round" title="Go forward"></button></div>
+    <div class="top-mid">
+      <a id="top-home" class="icon-btn round big" href="#/home" title="Home"></a>
+      <form id="f-search" class="searchbar" autocomplete="off" role="search">
+        <span class="ic" id="search-ic"></span>
+        <input id="q" placeholder="What do you want to play?" autocomplete="off" aria-label="Search" enterkeyhint="search">
+        <button type="button" id="q-clear-btn" class="icon-btn" title="Clear" hidden></button>
+        <ul id="suggest" class="suggest" hidden></ul>
+      </form>
+    </div>
+    <div class="top-right"></div>
+  </header>
   <!-- left: navigation and library -->
   <aside id="side">
     <nav id="nav" class="panel side-nav"></nav>
@@ -51,8 +67,6 @@
   <main id="main" class="panel">
     <div id="page-bg" class="page-bg"></div>
     <div id="topbar" class="topbar">
-      <button type="button" id="go-back" class="icon-btn round" title="Go back"></button>
-      <button type="button" id="go-fwd" class="icon-btn round" title="Go forward"></button>
       <span id="top-title" class="top-title ellip"></span>
       <span class="brand mob">cctyt</span>
     </div>
@@ -75,18 +89,16 @@
 
       <!-- search -->
       <section class="view" data-view="search" hidden>
-        <form id="f-search" class="searchbar" autocomplete="off">
-          <span class="ic" id="search-ic"></span>
-          <input id="q" placeholder="What do you want to play?" autocomplete="off" aria-label="Search">
-          <ul id="suggest" class="suggest" hidden></ul>
-        </form>
-        <p class="note search-hint">Search YouTube, or paste a YouTube, Spotify, Deezer or Apple Music link.</p>
+        <div id="search-empty" class="search-empty">
+          <h1>Search</h1>
+          <p class="note">Type in the field at the top and press Enter. Search YouTube, or paste a YouTube, Spotify, Deezer or Apple Music link.</p>
+        </div>
         <div id="search-head" class="section-head" hidden>
           <h2 id="search-title"></h2>
           <div class="actions" id="search-actions"></div>
         </div>
         <p id="search-msg" class="msg"></p>
-        <div id="results-wrap" class="table" hidden><div class="thead"><span>#</span><span>Title</span><span class="tclock"></span><span></span></div><ol id="results" class="tracks"></ol></div>
+        <div id="results-wrap" class="table" hidden><div class="thead"><span>#</span><span>Title</span><span></span><span class="tclock"></span><span></span></div><ol id="results" class="tracks"></ol></div>
       </section>
 
       <!-- queue -->
@@ -145,14 +157,14 @@
             <button type="button" id="pl-selrm" class="small">Remove</button>
             <button type="button" id="pl-selnone" class="ghost small">Cancel</button>
           </div>
-          <div class="table"><div class="thead"><span>#</span><span>Title</span><span class="tclock"></span><span></span></div><ol id="pl-tracks" class="tracks"></ol></div>
+          <div class="table"><div class="thead"><span>#</span><span>Title</span><span></span><span class="tclock"></span><span></span></div><ol id="pl-tracks" class="tracks"></ol></div>
         </div>
       </section>
 
       <!-- history -->
       <section class="view" data-view="history" hidden>
         <header class="page-head"><div><h1>Recently played</h1><p class="sub" id="h-sub"></p></div></header>
-        <div class="table"><div class="thead"><span>#</span><span>Title</span><span>Played</span><span></span></div><ol id="history" class="tracks"></ol></div>
+        <div class="table"><div class="thead"><span>#</span><span>Title</span><span></span><span class="played">Played</span><span></span></div><ol id="history" class="tracks"></ol></div>
       </section>
 
       <!-- rights + groups -->
