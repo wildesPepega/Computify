@@ -434,7 +434,8 @@ const b64u = {
   enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
   dec: (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0)),
 };
-const passkeysHere = () => !!window.PublicKeyCredential && window.isSecureContext;
+// WebAuthn needs a domain name: not on IP addresses, even though 127.0.0.1 is a secure context
+const passkeysHere = () => !!window.PublicKeyCredential && window.isSecureContext && !/^[\d.]+$|^\[/.test(location.hostname);
 const localHost = () => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.hostname.endsWith(".localhost");
 $("pk-login").hidden = !passkeysHere();
 $("pw-toggle").onclick = () => {
@@ -442,6 +443,7 @@ $("pw-toggle").onclick = () => {
   $("f-pw").hidden = !show;
   $("f-name").hidden = show;
   $("f-code").hidden = true;
+  $("code-note").hidden = show;
   $("pw-toggle").textContent = show ? "Sign in with a code from the game" : "Sign in with a password";
   msg($("login-msg"), show && location.protocol !== "https:" && !localHost() ? "This page is not HTTPS: the password crosses the network readable." : "", show);
   if (show) $("pw-player").focus();
@@ -474,7 +476,7 @@ async function loadSignin() {
   try { renderSignin(await call("GET", "/api/web/signin")); } catch (_) { /* shown when it works */ }
 }
 function renderSignin(d) {
-  $("pw-state").textContent = d.password ? "Set. You can sign in with your name and this password." : "Not set";
+  $("pw-state").textContent = d.password ? "Set" : "Not set";
   $("o-pw").placeholder = d.password ? "New password" : "Password (8 or more characters)";
   $("pw-remove").hidden = !d.password;
   $("pw-user").value = G.me || "";

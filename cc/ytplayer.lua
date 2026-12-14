@@ -2679,7 +2679,11 @@ end
 local restoreAsked = false
 local function applyRestore(m)
   if #S.queue > 0 or S.follow or type(m.queue) ~= "table" then return end
-  local list = cleanTracks(m.queue)
+  local valid = {}
+  for _, t in ipairs(m.queue) do
+    if type(t) == "table" and type(t.id) == "string" and t.id:match("^[%w_-]+$") then valid[#valid + 1] = t end
+  end
+  local list = cleanTracks(valid)
   if #list == 0 then return end
   S.queue = list
   S.idx = clamp(math.floor(tonumber(m.idx) or 1), 1, #list)
